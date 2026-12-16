@@ -17,6 +17,7 @@ enum TypingSession {
         SuggestionEngine.shared.dropEverything()
         PinyinEngine.shared.dropEverything()
         EmojiData.dropEverything()
+        TouchCalibration.dropEverything()
     }
 
     static func sync() -> Bool {
@@ -40,6 +41,7 @@ enum TypingSession {
             SuggestionEngine.shared.dropIfStoreGone()
             PinyinEngine.shared.dropIfStoreGone()
             EmojiData.dropIfStoreGone()
+            TouchCalibration.dropEverything()
         }
         return false
     }

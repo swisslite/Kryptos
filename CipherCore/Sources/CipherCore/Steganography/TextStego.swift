@@ -7,6 +7,7 @@ public enum StegoLanguage: String, Sendable, CaseIterable {
     case chinese
     case persian
     case portuguese
+    case spanish
 
     var words: [String] {
         switch self {
@@ -16,6 +17,7 @@ public enum StegoLanguage: String, Sendable, CaseIterable {
         case .chinese: return StegoWordlists.chinese
         case .persian: return StegoWordlists.persian
         case .portuguese: return StegoWordlists.portuguese
+        case .spanish: return StegoWordlists.spanish
         }
     }
 
@@ -43,6 +45,10 @@ public enum StegoLanguage: String, Sendable, CaseIterable {
 
     var stop: String { isHan ? "\u{3002}" : "." }
 
+    var questionOpen: String { self == .spanish ? "\u{00BF}" : "" }
+
+    var bangOpen: String { self == .spanish ? "\u{00A1}" : "" }
+
     public static func forSystem() -> StegoLanguage {
         let code = (Locale.preferredLanguages.first ?? "en").lowercased()
         if code.hasPrefix("ru") { return .russian }
@@ -50,6 +56,7 @@ public enum StegoLanguage: String, Sendable, CaseIterable {
         if code.hasPrefix("zh") { return .chinese }
         if code.hasPrefix("fa") { return .persian }
         if code.hasPrefix("pt") { return .portuguese }
+        if code.hasPrefix("es") { return .spanish }
         return .english
     }
 }
@@ -59,6 +66,7 @@ public enum TextStego {
     private static let wordMask = 0xFFF
     private static let resyncStarts = 3
     private static let wideResyncStarts = 8
+    private static let extendedResyncStarts = 16
     private static let magic: UInt8 = 0xC7
 
     public static let maxPayloadBytes = 0x7FFF
@@ -112,22 +120,26 @@ public enum TextStego {
     }
 
     public static func decode(_ text: String) -> Data? {
-        let tokens = tokenize(text)
-        guard !tokens.isEmpty else { return nil }
-        for language in StegoLanguage.allCases {
-            if let data = decode(tokens: tokens, language: language) { return data }
-        }
-        return nil
+        frames(text, extended: false, limit: 1).first
     }
 
-    private static func decode(tokens: [String], language: StegoLanguage) -> Data? {
-        let index = language.indexMap
-        let kept = tokens.filter { index[$0] != nil }
-        let starts = language.needsWideResync ? wideResyncStarts : resyncStarts
-        for start in 0 ..< min(starts, kept.count) {
-            if let data = decodeFrom(kept[start...], index: index) { return data }
+    static func frames(_ text: String, extended: Bool, limit: Int) -> [Data] {
+        var found: [Data] = []
+        guard limit > 0 else { return found }
+        let tokens = tokenize(text)
+        guard !tokens.isEmpty else { return found }
+        for language in StegoLanguage.allCases {
+            let index = language.indexMap
+            let kept = tokens.filter { index[$0] != nil }
+            let primary = language.needsWideResync ? wideResyncStarts : resyncStarts
+            let starts = extended ? primary ..< extendedResyncStarts : 0 ..< primary
+            for start in starts where start < kept.count {
+                guard let data = decodeFrom(kept[start...], index: index) else { continue }
+                found.append(data)
+                if found.count == limit { return found }
+            }
         }
-        return nil
+        return found
     }
 
     private static func decodeFrom(_ tokens: ArraySlice<String>, index: [String: Int]) -> Data? {
@@ -200,14 +212,14 @@ public enum TextStego {
                 sentence += word
                 if k < chunk.count - 1, next() % 6 == 0 { sentence += language.comma }
             }
-            let mark: String
+            let (open, mark): (String, String)
             switch next() % 10 {
-            case 8: mark = language.question
-            case 9: mark = language.bang
-            default: mark = language.stop
+            case 8: (open, mark) = (language.questionOpen, language.question)
+            case 9: (open, mark) = (language.bangOpen, language.bang)
+            default: (open, mark) = ("", language.stop)
             }
             if !han { sentence = sentence.prefix(1).uppercased() + sentence.dropFirst() }
-            sentences.append(sentence + mark)
+            sentences.append(open + sentence + mark)
             i += len
         }
         return sentences.joined(separator: han ? "" : " ")

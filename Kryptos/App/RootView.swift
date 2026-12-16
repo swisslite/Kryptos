@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var selection: AppTab = .chats
+    @StateObject private var shotPreview = ShotPreview()
 
     private var current: AppTab {
         settings.visibleTabs.contains(selection) ? selection : (settings.visibleTabs.first ?? .settings)
@@ -17,6 +18,8 @@ struct RootView: View {
             }
         }
         .tint(KTheme.accent)
+        .environmentObject(shotPreview)
+        .overlay { ShotPreviewLayer(preview: shotPreview) }
     }
 
     @ViewBuilder

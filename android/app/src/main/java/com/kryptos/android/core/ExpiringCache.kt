@@ -38,6 +38,11 @@ class ExpiringCache<V>(
     }
 
     @Synchronized
+    fun clearMisses() {
+        map.entries.removeAll { it.value.value == null }
+    }
+
+    @Synchronized
     fun size(): Int = map.size
 
     private fun expired(entry: Entry<V>, now: Long): Boolean {

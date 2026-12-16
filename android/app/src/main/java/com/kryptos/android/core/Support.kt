@@ -84,10 +84,13 @@ internal object StegoTokenizer {
 object CachePurge {
     private val hooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     private val decryptedHooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val missHooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     fun register(hook: () -> Unit) { hooks += hook }
     fun registerDecrypted(hook: () -> Unit) { decryptedHooks += hook }
+    fun registerMisses(hook: () -> Unit) { missHooks += hook }
     fun purgeAll() { hooks.forEach { it() } }
     fun purgeDecrypted() { decryptedHooks.forEach { it() } }
+    fun purgeMisses() { missHooks.forEach { it() } }
 }
 
 internal class WipingBuffer(initial: Int = 8192) : java.io.OutputStream() {

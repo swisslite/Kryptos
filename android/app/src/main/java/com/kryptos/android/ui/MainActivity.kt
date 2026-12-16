@@ -1,5 +1,6 @@
 package com.kryptos.android.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -36,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,11 +48,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
@@ -94,16 +101,14 @@ import com.kryptos.android.keyboard.kryptosKeyboardSelected
 import com.kryptos.android.pgp.PgpService
 import com.kryptos.android.security.AppLock
 import com.kryptos.android.security.ClipboardGuard
-import com.kryptos.android.core.LetterStego
-import com.kryptos.android.core.SmartTextStego
-import com.kryptos.android.core.TextStego
-import com.kryptos.android.core.WireFormat
 import com.kryptos.android.core.sha256Hex
 import com.kryptos.android.signal.AppSettingsStore
 import com.kryptos.android.signal.OwnCipherMarker
 import com.kryptos.android.signal.SignalService
+import com.kryptos.android.signal.SignalWire
 import com.kryptos.android.store.SecureStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
@@ -114,7 +119,31 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.withContext
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.CoroutineScope
+import kotlin.math.abs
 
 class MainActivity : FragmentActivity() {
 
@@ -128,9 +157,21 @@ class MainActivity : FragmentActivity() {
 
     private val boot = mutableStateOf(BootState.Loading)
 
+    private val storageLocked = mutableStateOf(false)
+
     @Volatile private var booting = false
 
+    private var awaitingWipe = false
+
+    private companion object {
+        @Volatile var wipe: Job? = null
+    }
+
     private fun startBoot() {
+        wipe?.takeIf { it.isActive }?.let {
+            awaitWipe(it)
+            return
+        }
         if (SignalService.isReady) {
             boot.value = BootState.Ready
             return
@@ -140,10 +181,46 @@ class MainActivity : FragmentActivity() {
         boot.value = BootState.Loading
         KryptosApp.scope.launch {
             val ok = runCatching { SignalService.ensureInitialized() }.isSuccess
+            val keysLocked = !ok && SecureStore.keysLocked()
             withContext(Dispatchers.Main) {
                 booting = false
-                boot.value = if (ok) BootState.Ready else BootState.Broken
+                if (keysLocked) storageLocked.value = true
+                boot.value = when {
+                    ok -> BootState.Ready
+                    keysLocked -> BootState.Loading
+                    else -> BootState.Broken
+                }
             }
+        }
+    }
+
+    private fun wipeEverything() {
+        if (wipe?.isActive == true) return
+        val job = KryptosApp.scope.launch { runCatching { com.kryptos.android.security.DataWipe.wipe(applicationContext) } }
+        wipe = job
+        awaitWipe(job)
+    }
+
+    private fun awaitWipe(job: Job) {
+        boot.value = BootState.Loading
+        if (awaitingWipe) return
+        awaitingWipe = true
+        KryptosApp.scope.launch {
+            job.join()
+            withContext(Dispatchers.Main) { if (!isDestroyed) recreate() }
+        }
+    }
+
+    private fun checkStorage() {
+        KryptosApp.scope.launch {
+            val keysLocked = SecureStore.keysLocked()
+            withContext(Dispatchers.Main) {
+                storageLocked.value = keysLocked
+                if (keysLocked) return@withContext
+                AppLock.settleBlindLock(this@MainActivity)
+                if (boot.value != BootState.Ready) startBoot()
+            }
+            if (!keysLocked) runCatching { SecureStore.migrateKeyPolicyIfNeeded() }
         }
     }
 
@@ -165,13 +242,14 @@ class MainActivity : FragmentActivity() {
         applyShield()
         hardenWindow()
         if (savedInstanceState == null || !AppLock.hasLaunched) AppLock.onLaunch(this)
+        if (!AppSettingsStore.settingsAvailable()) storageLocked.value = SecureStore.keysLocked()
         startBoot()
         KryptosApp.scope.launch { runCatching { PgpService.ensureInitialized() } }
 
         setContent {
             KryptosTheme {
                 NoKeyboardLearning {
-                    LockGate(activity = this) {
+                    if (storageLocked.value) StorageLockedScreen() else LockGate(activity = this) {
                     when (boot.value) {
                         BootState.Loading -> BootScreen()
                         BootState.Broken -> StorageRecoveryScreen {
@@ -185,6 +263,7 @@ class MainActivity : FragmentActivity() {
                         var chatOpen by remember { mutableStateOf(false) }
                         var howTo by remember { mutableStateOf<HowToPage?>(null) }
                         var homeSignal by remember { mutableIntStateOf(0) }
+                        val shots = remember { ShotPreview() }
                         val tab = AppSettingsStore.AppTab.of(tabKey)
                             ?.takeIf { it in visible }
                             ?: visible.first()
@@ -203,14 +282,21 @@ class MainActivity : FragmentActivity() {
                                 val mod = Modifier
                                     .padding(top = top)
                                     .consumeWindowInsets(PaddingValues(top = top))
+                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                                 CompositionLocalProvider(
                                     LocalTabBarInset provides padding.calculateBottomPadding(),
+                                    LocalShotPreview provides shots,
                                 ) {
-                                    val howToPage = howTo
-                                    if (howToPage != null) {
-                                        BackHandler {
-                                            howTo = if (howToPage == HowToPage.Root) null else HowToPage.Root
-                                        }
+                                    BackHandler(enabled = howTo != null) {
+                                        howTo = if (howTo == HowToPage.Root) null else HowToPage.Root
+                                    }
+                                    AnimatedContent(
+                                        targetState = howTo,
+                                        transitionSpec = {
+                                            pageTransition(howToDepth(targetState) > howToDepth(initialState))
+                                        },
+                                        label = "howToNav",
+                                    ) { howToPage ->
                                         when (howToPage) {
                                             HowToPage.Root -> HowToSettings(
                                                 mod,
@@ -221,32 +307,36 @@ class MainActivity : FragmentActivity() {
                                             )
                                             HowToPage.Keys -> HowToKeysSettings(mod) { howTo = HowToPage.Root }
                                             HowToPage.Setup -> HowToSetupSettings(mod) { howTo = HowToPage.Root }
-                                        }
-                                    } else {
-                                        AnimatedContent(
-                                            targetState = tab,
-                                            transitionSpec = {
-                                                fadeIn(tween(130)) togetherWith fadeOut(tween(90))
-                                            },
-                                            label = "tabContent",
-                                        ) { t ->
-                                            when (t) {
-                                                AppSettingsStore.AppTab.CHATS ->
-                                                    SessionsScreen(
-                                                        mod, homeSignal,
-                                                        onChatOpenChanged = { chatOpen = it },
-                                                        onHowTo = { howTo = HowToPage.Root },
-                                                    )
-                                                AppSettingsStore.AppTab.PGP -> PgpScreen(mod)
-                                                AppSettingsStore.AppTab.QUICK -> QuickScreen(mod)
-                                                AppSettingsStore.AppTab.STEGO -> StegoScreen(mod)
-                                                AppSettingsStore.AppTab.SETTINGS ->
-                                                    SettingsScreen(mod, homeSignal, onShieldChanged = { applyShield() })
+                                            null -> AnimatedContent(
+                                                targetState = tab,
+                                                transitionSpec = {
+                                                    fadeIn(tween(130)) togetherWith fadeOut(tween(90))
+                                                },
+                                                label = "tabContent",
+                                            ) { t ->
+                                                when (t) {
+                                                    AppSettingsStore.AppTab.CHATS ->
+                                                        SessionsScreen(
+                                                            mod, homeSignal,
+                                                            onChatOpenChanged = { chatOpen = it },
+                                                            onHowTo = { howTo = HowToPage.Root },
+                                                        )
+                                                    AppSettingsStore.AppTab.PGP -> PgpScreen(mod)
+                                                    AppSettingsStore.AppTab.QUICK -> QuickScreen(mod)
+                                                    AppSettingsStore.AppTab.STEGO -> StegoScreen(mod)
+                                                    AppSettingsStore.AppTab.SETTINGS ->
+                                                        SettingsScreen(
+                                                            mod, homeSignal,
+                                                            onShieldChanged = { applyShield() },
+                                                            onWipe = { wipeEverything() },
+                                                        )
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
+                            ShotPreviewLayer(shots)
                         }
                         }
                     }
@@ -263,6 +353,7 @@ class MainActivity : FragmentActivity() {
             return
         }
         if (boot.value != BootState.Ready) startBoot()
+        checkStorage()
         AppLock.onForeground(this)
         ClipboardGuard.flushPending(this)
         KryptosApp.scope.launch { runCatching { SignalService.purgeExpiredMessages() } }
@@ -276,6 +367,7 @@ class MainActivity : FragmentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) return
+        if (storageLocked.value) checkStorage()
         ClipboardGuard.flushPending(this)
         if (AppLock.locked.value || !AppSettingsStore.clipboardAutoDecrypt) return
         if (!SignalService.isReady) return
@@ -283,57 +375,50 @@ class MainActivity : FragmentActivity() {
         if (clip.isBlank() || !ClipScanMemory.markSeen(clip)) return
         val appContext = applicationContext
         KryptosApp.scope.launch {
-            val stegoSized = clip.length in 40..64_000
-            if (!WireFormat.isToken(clip) &&
-                !(stegoSized && (TextStego.looksLikeStego(clip) || SmartTextStego.looksLikeStego(clip) ||
-                    LetterStego.looksLikeStego(clip)))
-            ) return@launch
+            if (!SignalWire.mightHoldMessage(clip)) return@launch
             if (OwnCipherMarker.matches(clip)) return@launch
-            for (contact in SignalService.contacts.value) {
-                if (AppLock.locked.value) return@launch
-                try {
-                    SignalService.decrypt(clip, contact)
-                    if (AppSettingsStore.clearClipboardOnDecrypt) {
-                        ClipboardGuard.clearIfOurs(appContext, clip)
-                    }
-                    break
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    fun applyShield() {
-        if (AppSettingsStore.privacyShield) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
-
-    private fun hardenWindow() {
-        window.decorView.filterTouchesWhenObscured = true
-        if (android.os.Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
-        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            runCatching {
-                @Suppress("DEPRECATION")
-                getSystemService(android.view.contentcapture.ContentCaptureManager::class.java)
-                    ?.setContentCaptureEnabled(false)
-            }
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            runCatching {
-                window.decorView.importantForContentCapture =
-                    android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
-            }
+            if (AppLock.locked.value) return@launch
+            try {
+                SignalService.open(clip)
+                if (AppSettingsStore.clearClipboardOnDecrypt) {
+                    ClipboardGuard.clearIfOurs(appContext, clip)
+                }
+            } catch (_: Exception) {}
         }
     }
 
 }
 
+internal fun Activity.applyShield() {
+    if (AppSettingsStore.privacyShield) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+}
+
+internal fun Activity.hardenWindow() {
+    window.decorView.filterTouchesWhenObscured = true
+    if (android.os.Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
+    if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            getSystemService(android.view.contentcapture.ContentCaptureManager::class.java)
+                ?.setContentCaptureEnabled(false)
+        }
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 30) {
+        runCatching {
+            window.decorView.importantForContentCapture =
+                android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun NoKeyboardLearning(content: @Composable () -> Unit) {
+internal fun NoKeyboardLearning(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val interceptor = remember(context) {
         PlatformTextInputInterceptor { request, nextHandler ->
@@ -422,6 +507,7 @@ private class TabAnimSpecs(
 
 private val dockFadeHeight = 28.dp
 private val tabGapMax = 16.dp
+private const val TAB_LABEL_MIN_SP = 9f
 
 @Composable
 private fun BottomDock(
@@ -468,6 +554,19 @@ private fun KTabBar(
     val rim = remember(rimTop, rimBottom) {
         Brush.verticalGradient(listOf(rimTop, rimBottom))
     }
+    val scope = rememberCoroutineScope()
+    val lens = remember(scope) { TabLens(scope) }
+    val currentSelected by rememberUpdatedState(selected)
+    val currentVisible by rememberUpdatedState(visible)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val accent = K.accent
+    val grow = with(LocalDensity.current) { lensGrow.toPx() }
+    val tapSelect: (AppSettingsStore.AppTab) -> Unit = remember(lens) {
+        { entry ->
+            lens.resettle(currentSelected)
+            currentOnSelect(entry)
+        }
+    }
 
     Box(
         Modifier
@@ -482,17 +581,35 @@ private fun KTabBar(
                 .clip(dock)
                 .background(glass)
                 .border(1.dp, rim, dock)
-                .padding(horizontal = 6.dp, vertical = 7.dp),
+                .padding(horizontal = 6.dp, vertical = 7.dp)
+                .onSizeChanged { lens.extent = it.width.toFloat() }
+                .drawBehind {
+                    val rect = lens.rect(currentSelected) ?: return@drawBehind
+                    val lift = lens.lift.value
+                    val shape = rect.inflate(grow * lift)
+                    drawRoundRect(
+                        color = accent.copy(alpha = LENS_ALPHA + LENS_LIFT_ALPHA * lift.coerceAtLeast(0f)),
+                        topLeft = shape.topLeft,
+                        size = shape.size,
+                        cornerRadius = CornerRadius(shape.height / 2f),
+                    )
+                }
+                .tabDrag(lens, { currentVisible }, { currentSelected }, { currentOnSelect(it) }),
             gapMax = tabGapMax,
+            active = visible.indexOf(selected),
         ) {
             visible.forEach { entry ->
                 key(entry) {
                     TabItem(
                         entry = entry,
                         active = entry == selected,
+                        highlighted = if (lens.phase == LensPhase.Dragging) entry == lens.hover else entry == selected,
+                        magnified = lens.phase == LensPhase.Dragging && entry == lens.hover,
+                        lensShown = lens.phase != LensPhase.Idle,
                         shape = dock,
                         specs = specs,
-                        onSelect = onSelect,
+                        onPlaced = { bounds -> if (lens.bounds[entry] != bounds) lens.bounds[entry] = bounds },
+                        onSelect = tapSelect,
                     )
                 }
             }
@@ -500,19 +617,166 @@ private fun KTabBar(
     }
 }
 
+private enum class LensPhase { Idle, Dragging, Settling }
+
+private const val LENS_ALPHA = 0.16f
+private const val LENS_LIFT_ALPHA = 0.06f
+private const val LENS_MAGNIFY = 1.1f
+private val lensGrow = 3.dp
+private val lensCatchUp = spring<Float>(dampingRatio = 0.82f, stiffness = 600f)
+private val lensMorph = spring<Float>(dampingRatio = 0.85f, stiffness = 800f)
+private val lensSettle = spring<Float>(dampingRatio = 0.86f, stiffness = 420f)
+private val lensRaise = spring<Float>(dampingRatio = 0.62f, stiffness = 500f)
+private val lensLower = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 600f)
+
+private class TabLens(private val scope: CoroutineScope) {
+    val bounds = mutableStateMapOf<AppSettingsStore.AppTab, Rect>()
+    val lift = Animatable(0f)
+    var extent by mutableFloatStateOf(0f)
+    var phase by mutableStateOf(LensPhase.Idle)
+        private set
+    var hover by mutableStateOf<AppSettingsStore.AppTab?>(null)
+        private set
+    private var fingerX by mutableFloatStateOf(0f)
+    private var from by mutableStateOf(Rect.Zero)
+    private var catchUp by mutableStateOf(Animatable(1f))
+    private var width by mutableStateOf(Animatable(0f))
+    private var settle by mutableStateOf(Animatable(1f))
+
+    fun rect(selected: AppSettingsStore.AppTab): Rect? = when (phase) {
+        LensPhase.Idle -> null
+        LensPhase.Dragging -> {
+            val w = width.value
+            val target = TabTargets.clampCenter(fingerX, w / 2f, extent)
+            val center = from.center.x + (target - from.center.x) * catchUp.value
+            Rect(center - w / 2f, from.top, center + w / 2f, from.bottom)
+        }
+        LensPhase.Settling -> bounds[selected]?.let { lerp(from, it, settle.value) }
+    }
+
+    fun begin(x: Float, tabs: List<AppSettingsStore.AppTab>, selected: AppSettingsStore.AppTab): Boolean {
+        val start = rect(selected) ?: bounds[selected] ?: return false
+        val target = tabAt(x, tabs) ?: return false
+        from = start
+        fingerX = x
+        hover = target
+        catchUp = Animatable(0f).also { scope.launch { it.animateTo(1f, lensCatchUp) } }
+        width = Animatable(start.width).also { morph(it, target) }
+        phase = LensPhase.Dragging
+        scope.launch { lift.animateTo(1f, lensRaise) }
+        return true
+    }
+
+    fun move(x: Float, tabs: List<AppSettingsStore.AppTab>) {
+        fingerX = x
+        val target = tabAt(x, tabs) ?: return
+        if (target == hover) return
+        hover = target
+        morph(width, target)
+    }
+
+    fun release(selected: AppSettingsStore.AppTab): AppSettingsStore.AppTab? {
+        val chosen = hover
+        startSettle(selected)
+        return chosen
+    }
+
+    fun resettle(selected: AppSettingsStore.AppTab) {
+        if (phase == LensPhase.Settling) startSettle(selected)
+    }
+
+    private fun startSettle(selected: AppSettingsStore.AppTab) {
+        from = rect(selected) ?: bounds[selected] ?: Rect.Zero
+        val run = Animatable(0f)
+        settle = run
+        phase = LensPhase.Settling
+        scope.launch { lift.animateTo(0f, lensLower) }
+        scope.launch {
+            run.animateTo(1f, lensSettle)
+            if (settle === run && phase == LensPhase.Settling) phase = LensPhase.Idle
+        }
+    }
+
+    private fun morph(anim: Animatable<Float, AnimationVector1D>, target: AppSettingsStore.AppTab) {
+        val goal = bounds[target]?.width ?: return
+        scope.launch { anim.animateTo(goal, lensMorph) }
+    }
+
+    private fun tabAt(x: Float, tabs: List<AppSettingsStore.AppTab>): AppSettingsStore.AppTab? {
+        val placed = tabs.filter { it in bounds }
+        val index = TabTargets.indexAt(
+            x,
+            FloatArray(placed.size) { bounds.getValue(placed[it]).left },
+            FloatArray(placed.size) { bounds.getValue(placed[it]).right },
+        )
+        return placed.getOrNull(index)
+    }
+}
+
+private fun Modifier.tabDrag(
+    lens: TabLens,
+    tabs: () -> List<AppSettingsStore.AppTab>,
+    selected: () -> AppSettingsStore.AppTab,
+    onSelect: (AppSettingsStore.AppTab) -> Unit,
+): Modifier = pointerInput(lens) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var x = down.position.x
+        val moved = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            awaitHorizontalSlop(down.id, down.position.x, viewConfiguration.touchSlop) { x = it }
+        }
+        if (moved == false || !lens.begin(x, tabs(), selected())) return@awaitEachGesture
+        var released = false
+        try {
+            while (!released) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                val cancelled = change == null || (!change.pressed && change.isConsumed)
+                event.changes.forEach { it.consume() }
+                if (change == null || !change.pressed) {
+                    released = true
+                    val chosen = lens.release(selected())
+                    if (!cancelled && chosen != null && chosen != selected()) onSelect(chosen)
+                } else {
+                    lens.move(change.position.x, tabs())
+                }
+            }
+        } finally {
+            if (!released) lens.release(selected())
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitHorizontalSlop(
+    id: PointerId,
+    startX: Float,
+    slop: Float,
+    onMove: (Float) -> Unit,
+): Boolean {
+    while (true) {
+        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == id }
+        if (change == null || !change.pressed || change.isConsumed) return false
+        onMove(change.position.x)
+        if (abs(change.position.x - startX) > slop) return true
+    }
+}
+
 @Composable
 private fun TabStrip(
     modifier: Modifier,
     gapMax: Dp,
+    active: Int,
     content: @Composable () -> Unit,
 ) {
     Layout(content, modifier) { measurables, constraints ->
         var free = constraints.maxWidth
-        val placeables = measurables.map { measurable ->
-            val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = free))
+        val measured = arrayOfNulls<Placeable>(measurables.size)
+        for (index in measurables.indices.sortedBy { it == active }) {
+            val placeable = measurables[index].measure(constraints.copy(minWidth = 0, maxWidth = free))
             free = (free - placeable.width).coerceAtLeast(0)
-            placeable
+            measured[index] = placeable
         }
+        val placeables = measured.requireNoNulls()
         val gaps = (placeables.size - 1).coerceAtLeast(0)
         val gap = if (gaps == 0) 0 else (free / gaps).coerceAtMost(gapMax.roundToPx())
         val used = placeables.sumOf { it.width } + gap * gaps
@@ -532,26 +796,35 @@ private fun TabStrip(
 private fun TabItem(
     entry: AppSettingsStore.AppTab,
     active: Boolean,
+    highlighted: Boolean,
+    magnified: Boolean,
+    lensShown: Boolean,
     shape: Shape,
     specs: TabAnimSpecs,
+    onPlaced: (Rect) -> Unit,
     onSelect: (AppSettingsStore.AppTab) -> Unit,
 ) {
     val tab = specFor(entry)
     val label = stringResource(tab.label)
     val accent = K.accent
     val tint by animateColorAsState(
-        if (active) accent else K.textSecondary,
+        if (highlighted) accent else K.textSecondary,
         specs.tint, label = "tabTint",
     )
     val pillBg by animateColorAsState(
-        if (active) accent.copy(alpha = 0.16f) else Color.Transparent,
+        if (active) accent.copy(alpha = LENS_ALPHA) else Color.Transparent,
         specs.tint, label = "tabPill",
+    )
+    val iconScale by animateFloatAsState(
+        if (magnified) LENS_MAGNIFY else 1f,
+        lensRaise, label = "tabMagnify",
     )
     val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier
+            .onPlaced { onPlaced(it.boundsInParent()) }
             .clip(shape)
-            .background(pillBg)
+            .background(if (lensShown) Color.Transparent else pillBg)
             .selectable(
                 selected = active,
                 interactionSource = interaction,
@@ -563,9 +836,11 @@ private fun TabItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            if (active) tab.filled else tab.outlined,
+            if (highlighted) tab.filled else tab.outlined,
             null,
-            Modifier.size(22.dp),
+            Modifier
+                .size(22.dp)
+                .graphicsLayer { scaleX = iconScale; scaleY = iconScale },
             tint = tint,
         )
         AnimatedVisibility(
@@ -577,11 +852,12 @@ private fun TabItem(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     label,
-                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = tint,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    autoSize = shrinkToFit(13.sp, TAB_LABEL_MIN_SP),
                 )
             }
         }
@@ -640,6 +916,37 @@ fun shareText(context: Context, text: String) {
     context.startActivity(Intent.createChooser(intent, null))
 }
 
+fun openSystemSettings(context: Context, intent: Intent) {
+    val opened = runCatching { context.startActivity(intent) }.isSuccess ||
+        runCatching {
+            context.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(intent.flags))
+        }.isSuccess
+    if (opened) AppLock.onOwnScreen()
+}
+
+@Composable
+internal fun StorageLockedScreen() {
+    Box(Modifier.fillMaxSize()) {
+        ScreenBackground()
+        Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(Icons.Default.Lock, null, Modifier.size(52.dp), tint = K.accent)
+            Spacer(Modifier.height(18.dp))
+            Text(
+                stringResource(R.string.storage_unavailable),
+                fontSize = 16.sp, lineHeight = 22.sp, color = K.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
 @Composable
 private fun StorageRecoveryScreen(onReset: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -648,7 +955,10 @@ private fun StorageRecoveryScreen(onReset: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         ScreenBackground()
         Column(
-            Modifier.fillMaxSize().padding(28.dp),
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -657,12 +967,6 @@ private fun StorageRecoveryScreen(onReset: () -> Unit) {
             Text(
                 stringResource(R.string.storage_broken_title),
                 fontSize = 20.sp, fontWeight = FontWeight.Bold, color = K.textPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                stringResource(R.string.storage_broken_text),
-                fontSize = 14.sp, lineHeight = 20.sp, color = K.textSecondary,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(26.dp))
@@ -697,3 +1001,9 @@ private fun StorageRecoveryScreen(onReset: () -> Unit) {
 }
 
 private enum class HowToPage { Root, Keys, Setup }
+
+private fun howToDepth(page: HowToPage?): Int = when (page) {
+    null -> 0
+    HowToPage.Root -> 1
+    HowToPage.Keys, HowToPage.Setup -> 2
+}

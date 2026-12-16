@@ -149,11 +149,32 @@ struct SecondaryButtonStyle: ButtonStyle {
 }
 
 struct FieldBackground: View {
+    var error = false
+
     var body: some View {
         RoundedRectangle(cornerRadius: KTheme.cornerSmall, style: .continuous)
             .fill(KTheme.fieldFill)
             .overlay(RoundedRectangle(cornerRadius: KTheme.cornerSmall, style: .continuous)
-                .strokeBorder(KTheme.hairline, lineWidth: 1))
+                .fill(KTheme.danger.opacity(error ? 0.08 : 0)))
+            .overlay(RoundedRectangle(cornerRadius: KTheme.cornerSmall, style: .continuous)
+                .strokeBorder(error ? KTheme.danger : KTheme.hairline, lineWidth: 1))
+    }
+}
+
+struct FieldError: View {
+    let text: LocalizedStringKey
+
+    init(_ text: LocalizedStringKey) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(KTheme.danger)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.opacity)
     }
 }
 

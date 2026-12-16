@@ -4,6 +4,7 @@ import CipherCore
 
 enum SignalWire {
     private static let ctx = NullContext()
+    static let maxMessageBytes = 1 << 20
 
     static func pairSecret(store: PersistentSignalStore, myFingerprint: String, peerFingerprint: String) throws -> Data {
         guard let peerKey = SignalFormat.bytes(peerFingerprint), let peer = try? PublicKey(peerKey) else {
@@ -20,6 +21,7 @@ enum SignalWire {
         let deflate: Bool
         let pad: Bool
         let secret: Data
+        var prefix = Data()
     }
 
     struct Cover: Sendable {
@@ -29,10 +31,12 @@ enum SignalWire {
 
     static func seal(_ text: String, toFingerprint fp: String, myFingerprint: String,
                      store: PersistentSignalStore, pad: Bool) throws -> Sealed {
+        guard text.utf8.count <= maxMessageBytes else { throw CipherError.invalidInput }
         let addr = try ProtocolAddress(name: fp, deviceId: 1)
         let myAddr = try ProtocolAddress(name: myFingerprint, deviceId: 1)
         let secret = try pairSecret(store: store, myFingerprint: myFingerprint, peerFingerprint: fp)
         let body = Deflate.body(text)
+        try PeerSessions.ensure(peer: addr, me: myAddr, store: store)
         let ct = try signalEncrypt(message: Array(body.bytes), for: addr, localAddress: myAddr,
                                    sessionStore: store, identityStore: store, context: ctx)
         return Sealed(ciphertext: ct.serialize(), type: ct.messageType.rawValue, deflate: body.deflated,
@@ -41,9 +45,9 @@ enum SignalWire {
 
     static func cover(_ sealed: Sealed, stego: StegoLanguage?, mode: StegoMode) throws -> Cover {
         if let language = stego {
-            let padded = sealed.pad && WireFormat.fitsStego(ciphertext: sealed.ciphertext.count, padded: true)
-            let payload = try WireFormat.seal(sealed.ciphertext, type: sealed.type,
-                                              deflate: sealed.deflate, padded: padded, pairKey: sealed.secret)
+            let padded = sealed.pad && WireFormat.fitsStego(ciphertext: sealed.prefix.count + sealed.ciphertext.count, padded: true)
+            let payload = sealed.prefix + (try WireFormat.seal(sealed.ciphertext, type: sealed.type,
+                                                               deflate: sealed.deflate, padded: padded, pairKey: sealed.secret))
             if payload.count <= TextStego.maxPayloadBytes {
                 let cover: String?
                 switch mode {
@@ -54,77 +58,105 @@ enum SignalWire {
                 if let cover { return Cover(text: cover, hidden: true) }
             }
         }
-        let token = try WireFormat.wrap(sealed.ciphertext, type: sealed.type, deflate: sealed.deflate,
-                                        padded: sealed.pad, pairKey: sealed.secret)
+        let token = WireFormat.token(sealed.prefix + (try WireFormat.seal(sealed.ciphertext, type: sealed.type,
+                                                                          deflate: sealed.deflate, padded: sealed.pad,
+                                                                          pairKey: sealed.secret)))
         return Cover(text: token, hidden: false)
     }
 
     static func encrypt(_ text: String, toFingerprint fp: String, myFingerprint: String,
                         store: PersistentSignalStore, stego: StegoLanguage? = nil, mode: StegoMode = .words,
                         pad: Bool = false) throws -> String {
-        let sealed = try seal(text, toFingerprint: fp, myFingerprint: myFingerprint, store: store, pad: pad)
+        let sealed = try store.batch {
+            try seal(text, toFingerprint: fp, myFingerprint: myFingerprint, store: store, pad: pad)
+        }
         return try cover(sealed, stego: stego, mode: mode).text
     }
 
-    static func decrypt(_ armored: String, fromFingerprint fp: String, myFingerprint: String,
-                        store: PersistentSignalStore, stego precomputed: Data?? = nil) throws -> String {
+    static func sealFile(_ pointer: FilePointer, toFingerprint fp: String, myFingerprint: String,
+                         store: PersistentSignalStore) throws -> Data {
         let addr = try ProtocolAddress(name: fp, deviceId: 1)
         let myAddr = try ProtocolAddress(name: myFingerprint, deviceId: 1)
         let secret = try pairSecret(store: store, myFingerprint: myFingerprint, peerFingerprint: fp)
-        let hidden = { precomputed ?? stegoPayload(armored) }
+        try PeerSessions.ensure(peer: addr, me: myAddr, store: store)
+        var plain = pointer.encoded()
+        defer { plain.resetBytes(in: plain.startIndex ..< plain.endIndex) }
+        let ct = try signalEncrypt(message: plain, for: addr, localAddress: myAddr,
+                                   sessionStore: store, identityStore: store, context: ctx)
+        return try FileFormat.sealHeader(pairKey: secret, id: pointer.id, fromLower: myFingerprint < fp,
+                                         type: ct.messageType.rawValue, message: ct.serialize())
+    }
 
-        switch WireFormat.unwrap(armored, pairKey: secret) {
-        case .message(let type, let deflate, let body):
-            do {
-                let plain = try signalDecryptBytes(type: type, body: body, addr: addr, myAddr: myAddr, store: store)
-                return try inflate(plain, deflate: deflate)
-            } catch {
-                guard let payload = hidden() else { throw error }
-                return try decryptStego(payload, secret: secret, addr: addr, myAddr: myAddr, store: store)
-            }
-        case .unsupported:
-            throw CipherError.unsupportedFormat
-        case .absent:
-            guard let payload = hidden() else { throw CipherError.notAKryptosMessage }
-            return try decryptStego(payload, secret: secret, addr: addr, myAddr: myAddr, store: store)
+    struct FileMatch {
+        let opened: FileFormat.Opened
+        let mine: Bool
+    }
+
+    static func matchFile(_ header: Data, peerFingerprint fp: String, myFingerprint: String,
+                          store: PersistentSignalStore) throws -> FileMatch? {
+        let secret = try pairSecret(store: store, myFingerprint: myFingerprint, peerFingerprint: fp)
+        let opened = FileFormat.openHeader(pairKey: secret, header)
+        switch opened {
+        case .absent: return nil
+        case .unsupported: return FileMatch(opened: opened, mine: false)
+        case .found(let found): return FileMatch(opened: opened, mine: found.fromLower == (myFingerprint < fp))
         }
     }
 
-    static let maxStegoInputChars = 1_000_000
+    static func openFile<T>(_ found: FileFormat.Header, fromFingerprint fp: String, myFingerprint: String,
+                            store: PersistentSignalStore, accepted: (FilePointer) throws -> T) throws -> T {
+        let addr = try ProtocolAddress(name: fp, deviceId: 1)
+        let myAddr = try ProtocolAddress(name: myFingerprint, deviceId: 1)
+        return try PeerSessions.open(type: found.type, body: found.message, peer: addr, me: myAddr, store: store) { plain in
+            let pointer = try FilePointer.decode(plain)
+            guard pointer.id == found.id else { throw CipherError.malformed }
+            return try accepted(pointer)
+        }
+    }
 
-    static func stegoPayload(_ armored: String) -> Data? {
-        guard armored.utf16.count <= maxStegoInputChars else { return nil }
-        return TextStego.decode(armored) ?? SmartTextStego.decode(armored) ?? LetterStego.decode(armored)
+    struct Probe: Sendable {
+        let cacheStego: Data?
+        let hasStego: Bool
+        let candidates: [Data]
+
+        init(_ text: String, stegoLimit: Int = StegoChain.maxInputChars) {
+            let scan = text.utf16.count <= stegoLimit ? StegoChain.scan(text) : .empty
+            let windowed = DecryptCacheKey.stegoChars.contains(text.utf16.count)
+            cacheStego = windowed ? scan.first : nil
+            hasStego = windowed && !scan.frames.isEmpty
+            candidates = WireFormat.candidates(text, stego: scan.frames)
+        }
+    }
+
+    struct Decrypted {
+        let text: String
+        let payload: Data
+    }
+
+    static func decrypt(_ candidates: [Data], fromFingerprint fp: String, myFingerprint: String,
+                        store: PersistentSignalStore, seen: (Data) -> Bool) throws -> Decrypted {
+        let addr = try ProtocolAddress(name: fp, deviceId: 1)
+        let myAddr = try ProtocolAddress(name: myFingerprint, deviceId: 1)
+        let secret = try pairSecret(store: store, myFingerprint: myFingerprint, peerFingerprint: fp)
+        return try WireFormat.firstMessage(candidates, pairKey: secret) { raw, type, deflate, body in
+            if seen(raw) { return .failed(CipherError.decryptionFailed) }
+            var accepted = false
+            do {
+                let text = try PeerSessions.open(type: type, body: body, peer: addr, me: myAddr, store: store) { plain in
+                    accepted = true
+                    return try inflate(plain, deflate: deflate)
+                }
+                return .done(Decrypted(text: text, payload: raw))
+            } catch {
+                return accepted || store.needsReload || store.hadStaleConflict ? .fatal(error) : .failed(error)
+            }
+        }
     }
 
     private static func inflate(_ plain: Data, deflate: Bool) throws -> String {
-        guard let text = Deflate.text(plain, deflated: deflate) else { throw CipherError.decryptionFailed }
+        guard let text = Deflate.text(plain, deflated: deflate, limit: maxMessageBytes) else {
+            throw CipherError.decryptionFailed
+        }
         return text
     }
-
-    private static func decryptStego(_ payload: Data, secret: Data, addr: ProtocolAddress, myAddr: ProtocolAddress,
-                                     store: PersistentSignalStore) throws -> String {
-        switch WireFormat.open(payload, pairKey: secret) {
-        case .message(let type, let deflate, let body):
-            let plain = try signalDecryptBytes(type: type, body: body, addr: addr, myAddr: myAddr, store: store)
-            return try inflate(plain, deflate: deflate)
-        case .unsupported:
-            throw CipherError.unsupportedFormat
-        case .absent:
-            throw CipherError.notAKryptosMessage
-        }
-    }
-
-    private static func signalDecryptBytes(type: UInt8, body: Data, addr: ProtocolAddress, myAddr: ProtocolAddress,
-                                           store: PersistentSignalStore) throws -> Data {
-        if type == CiphertextMessage.MessageType.preKey.rawValue {
-            return try signalDecryptPreKey(message: PreKeySignalMessage(bytes: body),
-                                           from: addr, localAddress: myAddr,
-                                           sessionStore: store, identityStore: store,
-                                           preKeyStore: store, signedPreKeyStore: store, kyberPreKeyStore: store, context: ctx)
-        }
-        return try signalDecrypt(message: SignalMessage(bytes: body), from: addr, to: myAddr,
-                                 sessionStore: store, identityStore: store, context: ctx)
-    }
-
 }

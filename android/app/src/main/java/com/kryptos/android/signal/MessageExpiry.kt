@@ -5,9 +5,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import com.kryptos.android.KryptosApp
 import com.kryptos.android.store.SecureStore
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 object MessageExpiry {
     private const val REQUEST = 1
@@ -15,6 +18,7 @@ object MessageExpiry {
     private const val RETRY_DELAY_MS = 60L * 60 * 1000
 
     @Volatile private var scheduledAt: Long? = null
+    private val awaitingUnlock = AtomicBoolean(false)
 
     fun nextDueAt(messages: Map<String, List<ChatMessage>>): Long? {
         var soonest = Long.MAX_VALUE
@@ -33,6 +37,34 @@ object MessageExpiry {
 
     fun scheduleRetry() {
         schedule(System.currentTimeMillis() + RETRY_DELAY_MS)
+    }
+
+    fun purgeNow() {
+        val ready = runCatching { SignalService.ensureInitialized(); true }.getOrDefault(false)
+        if (ready) {
+            runCatching { SignalService.purgeExpiredMessages() }
+        } else {
+            scheduleRetry()
+            retryOnUnlock()
+        }
+    }
+
+    fun retryOnUnlock() {
+        val context = runCatching { SecureStore.appContext() }.getOrNull() ?: return
+        if (!awaitingUnlock.compareAndSet(false, true)) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                runCatching { c.unregisterReceiver(this) }
+                awaitingUnlock.set(false)
+                KryptosApp.scope.launch { purgeNow() }
+            }
+        }
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                context, receiver, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_EXPORTED,
+            )
+        }.isSuccess
+        if (!registered) awaitingUnlock.set(false)
     }
 
     fun schedule(at: Long?) {
@@ -68,8 +100,7 @@ class ExpiryReceiver : BroadcastReceiver() {
         KryptosApp.scope.launch {
             try {
                 MessageExpiry.forgetSchedule()
-                val ready = runCatching { SignalService.ensureInitialized(); true }.getOrDefault(false)
-                if (ready) SignalService.purgeExpiredMessages() else MessageExpiry.scheduleRetry()
+                MessageExpiry.purgeNow()
             } finally {
                 result.finish()
             }

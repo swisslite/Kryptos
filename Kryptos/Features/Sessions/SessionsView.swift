@@ -14,6 +14,32 @@ struct SessionsView: View {
     @State private var renameText = ""
     @State private var switchFailed = false
     @State private var showHowTo = false
+    @State private var showNewGroup = false
+    @State private var joinInvite: JoinInvite?
+    @State private var pendingInvite: JoinInvite?
+    @State private var created: (id: String, invite: String)?
+    @State private var requestTokens: GroupTokens?
+    @State private var tokens: GroupTokens?
+    @State private var openGroup: String?
+    @State private var confirmClearGroup: GroupView?
+
+    private struct JoinInvite: Identifiable {
+        let id = UUID()
+        let text: String
+        let name: String
+    }
+
+    private enum Entry: Identifiable {
+        case group(GroupView)
+        case contact(Contact)
+
+        var id: String {
+            switch self {
+            case .group(let group): return group.chat
+            case .contact(let contact): return contact.fingerprint
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -21,20 +47,33 @@ struct SessionsView: View {
                 ScreenBackground()
                 ScrollView {
                     VStack(spacing: 16) {
-                        if switchFailed { switchFailedCard }
+                        if switchFailed || (signal.hasBooted && !signal.isLoaded && !signal.keyMaterialLost) {
+                            switchFailedCard
+                        }
                         if signal.keyMaterialLost { keyLostCard }
-                        if signal.contacts.isEmpty {
+                        ForEach(signal.pendingJoins) { PendingJoinCell(join: $0) }
+                        if signal.contacts.isEmpty && signal.groups.isEmpty && signal.pendingJoins.isEmpty {
                             engineCard
                             emptyCard
                         } else {
-                            ForEach(orderedContacts) { contact in
-                                ContactCell(contact: contact,
-                                            autoDelete: signal.autoDeleteInterval(for: contact.fingerprint) != nil,
-                                            pinned: signal.pinned.contains(contact.fingerprint),
-                                            onPin: { signal.setPinned(!signal.pinned.contains($0.fingerprint), for: $0) },
-                                            onRename: { renameText = $0.displayName; renameTarget = $0 },
-                                            onClear: { confirmDeleteContact = nil; confirmClearChat = $0 },
-                                            onDelete: { confirmClearChat = nil; confirmDeleteContact = $0 })
+                            ForEach(orderedEntries) { entry in
+                                switch entry {
+                                case .group(let group):
+                                    GroupCell(group: group,
+                                              autoDelete: signal.autoDeleteInterval(for: group.chat) != nil,
+                                              pinned: signal.pinned.contains(group.chat),
+                                              onPin: { signal.setPinned(!signal.pinned.contains(group.chat), chat: group.chat) },
+                                              onClear: { confirmClearChat = nil; confirmDeleteContact = nil; confirmClearGroup = group })
+                                case .contact(let contact):
+                                    ContactCell(contact: contact,
+                                                autoDelete: signal.autoDeleteInterval(for: contact.fingerprint) != nil,
+                                                pinned: signal.pinned.contains(contact.fingerprint),
+                                                verified: signal.verified.contains(contact.fingerprint),
+                                                onPin: { signal.setPinned(!signal.pinned.contains($0.fingerprint), for: $0) },
+                                                onRename: { renameText = $0.displayName; renameTarget = $0 },
+                                                onClear: { confirmDeleteContact = nil; confirmClearChat = $0 },
+                                                onDelete: { confirmClearChat = nil; confirmDeleteContact = $0 })
+                                }
                             }
                         }
                     }
@@ -43,6 +82,7 @@ struct SessionsView: View {
             }
             .navigationTitle("Chats")
             .navigationDestination(isPresented: $showHowTo) { HowToView() }
+            .navigationDestination(item: $openGroup) { GroupChatView(groupID: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showMyKey = true } label: { Image(systemName: "qrcode") }
@@ -68,6 +108,10 @@ struct SessionsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { showAdd = true } label: { Label("Add contact", systemImage: "person.badge.plus") }
+                        Button { showNewGroup = true } label: { Label("Create group", systemImage: "person.3") }
+                        Button { joinInvite = JoinInvite(text: "", name: "") } label: {
+                            Label("Join a group", systemImage: "person.badge.key")
+                        }
                         if !signal.contacts.isEmpty {
                             Divider()
                             Button(role: .destructive) { confirmWipeAll = true } label: {
@@ -89,7 +133,19 @@ struct SessionsView: View {
                 }
             }
             .sheet(isPresented: $showMyKey) { MyKeyView().softScrollEdges() }
-            .sheet(isPresented: $showAdd) { AddContactView().softScrollEdges() }
+            .sheet(isPresented: $showAdd, onDismiss: afterAdd) {
+                AddContactView(onInvite: { pendingInvite = JoinInvite(text: $0, name: $1) }).softScrollEdges()
+            }
+            .sheet(isPresented: $showNewGroup, onDismiss: afterNewGroup) {
+                NewGroupView { id, invite in created = (id, invite) }.softScrollEdges()
+            }
+            .sheet(item: $joinInvite, onDismiss: afterJoin) { invite in
+                JoinGroupView(initial: invite.text, initialName: invite.name) { request in
+                    requestTokens = GroupTokens(kind: .request, tokens: [request])
+                }
+                .softScrollEdges()
+            }
+            .sheet(item: $tokens) { GroupTokensView(tokens: $0).softScrollEdges() }
             .sheet(isPresented: $showProfiles) { ProfilesView().softScrollEdges() }
             .alert("Rename contact",
                    isPresented: presenting($renameTarget),
@@ -108,6 +164,11 @@ struct SessionsView: View {
                                 presenting: confirmDeleteContact) { target in
                 Button("Delete contact & chat", role: .destructive) { signal.removeContact(target) }
             }
+            .confirmationDialog("Delete this conversation? This can't be undone.",
+                                isPresented: presenting($confirmClearGroup), titleVisibility: .visible,
+                                presenting: confirmClearGroup) { target in
+                Button("Clear chat", role: .destructive) { signal.clearChat(chat: target.chat) }
+            }
         }
         .onAppear { signal.reloadCurrentFromDisk() }
         .onChange(of: lock.isLocked) { _, locked in
@@ -118,19 +179,45 @@ struct SessionsView: View {
             renameTarget = nil
             confirmClearChat = nil
             confirmDeleteContact = nil
+            showNewGroup = false
+            joinInvite = nil
+            tokens = nil
+            pendingInvite = nil
+            created = nil
+            requestTokens = nil
+            confirmClearGroup = nil
         }
     }
 
-    private func presenting(_ target: Binding<Contact?>) -> Binding<Bool> {
+    private func presenting<T>(_ target: Binding<T?>) -> Binding<Bool> {
         Binding(get: { target.wrappedValue != nil },
                 set: { if !$0 { target.wrappedValue = nil } })
     }
 
-    private var orderedContacts: [Contact] {
+    private var orderedEntries: [Entry] {
+        let entries = signal.groups.map(Entry.group) + signal.contacts.map(Entry.contact)
         let pinned = signal.pinned
-        guard !pinned.isEmpty else { return signal.contacts }
-        return signal.contacts.filter { pinned.contains($0.fingerprint) }
-            + signal.contacts.filter { !pinned.contains($0.fingerprint) }
+        guard !pinned.isEmpty else { return entries }
+        return entries.filter { pinned.contains($0.id) } + entries.filter { !pinned.contains($0.id) }
+    }
+
+    private func afterAdd() {
+        guard let pendingInvite else { return }
+        self.pendingInvite = nil
+        joinInvite = pendingInvite
+    }
+
+    private func afterNewGroup() {
+        guard let created else { return }
+        self.created = nil
+        openGroup = created.id
+        tokens = GroupTokens(kind: .invite, tokens: [created.invite])
+    }
+
+    private func afterJoin() {
+        guard let requestTokens else { return }
+        self.requestTokens = nil
+        tokens = requestTokens
     }
 
     private var engineCard: some View {
@@ -183,7 +270,7 @@ struct SessionsView: View {
             Image(systemName: "bubble.left.and.bubble.right.fill")
                 .font(.system(size: 26, weight: .semibold)).foregroundStyle(KTheme.accent)
             Text("No conversations yet").font(.kHeadline()).foregroundStyle(KTheme.textPrimary)
-            Text("Exchange keys to start: tap the QR icon (top left) to show **My key** and let your contact scan it. Then open the **…** menu (top right) and choose **Add contact** to add their key. Both of you add each other once. A step-by-step guide with screenshots is in “[How to use](kryptos://howto)”.")
+            Text("To start a conversation, you need to exchange keys with your contact and set up Kryptos in other apps. A step-by-step guide is in the “[How to use](kryptos://howto)” section")
                 .font(.kBody()).foregroundStyle(KTheme.textSecondary)
                 .tint(KTheme.accent)
                 .environment(\.openURL, OpenURLAction { url in
@@ -202,6 +289,7 @@ private struct ContactCell: View {
     let contact: Contact
     let autoDelete: Bool
     let pinned: Bool
+    let verified: Bool
     let onPin: (Contact) -> Void
     let onRename: (Contact) -> Void
     let onClear: (Contact) -> Void
@@ -242,10 +330,16 @@ private struct ContactCell: View {
                     .overlay(Circle().strokeBorder(KTheme.accent.opacity(0.25), lineWidth: 1))
                 Text(String(contact.displayName.prefix(1)).uppercased())
                     .font(.kHeadline()).foregroundStyle(KTheme.accent)
+                    .dynamicTypeSize(...DynamicTypeSize.large)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(contact.displayName).font(.kHeadline()).foregroundStyle(KTheme.textPrimary).lineLimit(1)
-                Text(contact.safetyNumber).font(.kMono()).foregroundStyle(KTheme.textSecondary).lineLimit(1)
+                ShortSafetyCode(fingerprint: contact.fingerprint, verified: verified)
+                    .font(.kMono())
+                    .foregroundStyle(KTheme.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .dynamicTypeSize(...DynamicTypeSize.large)
             }
             Spacer(minLength: 0)
             if pinned {

@@ -10,9 +10,13 @@ enum AppReset {
 
     @MainActor
     static func eraseAllStorage() {
+        FileJobs.shared.cancelAll()
+        FileVault.closeReaders()
         Clipboard.clear()
         PGPService.eraseAllStorage()
         SharedStore.eraseAll()
+        HistoryStore.deleteAll()
+        FileVault.deleteAll()
         Keychain.eraseAll()
         if let bundle = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundle)
@@ -43,6 +47,10 @@ enum AppReset {
         }
 
         var emptied = [fm.temporaryDirectory]
+        if let documents = try? fm.url(for: .documentDirectory, in: .userDomainMask,
+                                       appropriateFor: nil, create: false) {
+            emptied.append(documents.appendingPathComponent("Inbox"))
+        }
         if let caches = try? fm.url(for: .cachesDirectory, in: .userDomainMask,
                                     appropriateFor: nil, create: false) {
             emptied.append(caches)

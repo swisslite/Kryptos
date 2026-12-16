@@ -16,6 +16,17 @@ object LetterAlternates {
             "o" to listOf("o", "ó", "õ", "ô", "º"),
             "u" to listOf("u", "ú", "ü"),
         ),
+        "es" to mapOf(
+            "a" to listOf("a", "á", "à", "ä", "â", "ª"),
+            "c" to listOf("c", "ç"),
+            "e" to listOf("e", "é", "è", "ë", "ê"),
+            "i" to listOf("i", "í", "ï", "ì", "î"),
+            "n" to listOf("n", "ñ"),
+            "o" to listOf("o", "ó", "ò", "ö", "ô", "º"),
+            "u" to listOf("u", "ú", "ü", "ù", "û"),
+            "?" to listOf("?", "¿"),
+            "!" to listOf("!", "¡"),
+        ),
     )
 
     fun forLabel(label: String, language: String): List<String> {

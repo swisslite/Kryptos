@@ -9,6 +9,8 @@ import com.kryptos.android.core.TextStego
 import com.kryptos.android.core.WireFormat
 import com.kryptos.android.core.sha256Hex
 import com.kryptos.android.signal.SignalService
+import com.kryptos.android.signal.SignalWire
+import java.util.concurrent.atomic.AtomicInteger
 
 object ScreenDecryptor {
     private const val MAX_ENTRIES = 500
@@ -19,18 +21,23 @@ object ScreenDecryptor {
 
     const val MAX_SCAN_CHARS = MAX_STEGO_CHARS
 
-    class Result(val name: String, val text: String, val mine: Boolean)
+    class Result(val name: String, val text: String, val mine: Boolean, val target: String)
 
     private val clock: () -> Long = { SystemClock.elapsedRealtime() }
     private val cache = ExpiringCache<Result>(MAX_ENTRIES, HIT_TTL_MS, NEG_RETRY_MS, clock)
     private val keys = ExpiringCache<String>(MAX_ENTRIES, HIT_TTL_MS, HIT_TTL_MS, clock)
+    private val epoch = AtomicInteger()
+
+    @Volatile var onPurge: ((full: Boolean) -> Unit)? = null
 
     init {
-        CachePurge.register { forget() }
-        CachePurge.registerDecrypted { forget() }
+        CachePurge.register { forget(); onPurge?.invoke(true) }
+        CachePurge.registerDecrypted { forget(); onPurge?.invoke(false) }
+        CachePurge.registerMisses { cache.clearMisses() }
     }
 
     fun forget() {
+        epoch.incrementAndGet()
         cache.clear()
         keys.clear()
     }
@@ -43,24 +50,18 @@ object ScreenDecryptor {
     }
 
     fun decryptIfPresent(text: String): Result? {
+        val start = epoch.get()
         val textKey = sha256Hex(text.toByteArray(Charsets.UTF_8))
         val key = keys.lookup(textKey)?.value ?: dedupKey(text).also { keys.remember(textKey, it) }
         cache.lookup(key)?.let { return it.value }
         val result = if (key[0] == NO_PAYLOAD) null else attempt(text)
-        cache.remember(key, result)
+        if (epoch.get() == start) cache.remember(key, result)
         return result
     }
 
     private fun attempt(text: String): Result? {
-        runCatching { SignalService.cachedDecryptHit(text) }.getOrNull()?.let {
-            return Result(it.contact.displayName, it.text, it.mine)
-        }
-        for (contact in SignalService.contacts.value) {
-            runCatching { SignalService.decrypt(text, contact) }.getOrNull()?.let {
-                return Result(contact.displayName, it, mine = false)
-            }
-        }
-        return null
+        val opened = runCatching { SignalService.open(text) }.getOrNull() as? SignalService.Opened.Text ?: return null
+        return Result(opened.title, opened.text, opened.mine, opened.chat)
     }
 
     private fun dedupKey(text: String): String {
@@ -68,9 +69,7 @@ object ScreenDecryptor {
             WireFormat.tokenBytes(run)?.let { return "W" + sha256Hex(it) }
         }
         if (text.length in 40..MAX_STEGO_CHARS) {
-            TextStego.decode(text)?.let { return "S" + sha256Hex(it) }
-            SmartTextStego.decode(text)?.let { return "M" + sha256Hex(it) }
-            LetterStego.decode(text)?.let { return "L" + sha256Hex(it) }
+            SignalWire.stegoFrame(text)?.let { return "S" + sha256Hex(it) }
         }
         return NO_PAYLOAD + sha256Hex(text.trim().toByteArray(Charsets.UTF_8))
     }

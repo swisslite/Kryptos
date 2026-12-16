@@ -184,7 +184,7 @@ sat
 rat
 leo
 heh
-rob
+ode
 ear
 ted
 ahh
@@ -199,7 +199,7 @@ thy
 pie
 pot
 sin
-spy
+jot
 hug
 pen
 fed
@@ -668,7 +668,7 @@ mak
 keg
 ids
 shu
-lsd
+wok
 orb
 bey
 anu
@@ -764,7 +764,7 @@ coy
 nba
 apt
 lui
-jap
+cog
 zeo
 elk
 mag
@@ -1530,7 +1530,7 @@ lucy
 trap
 phil
 bang
-butt
+tusk
 soup
 hunt
 emma
@@ -2014,7 +2014,7 @@ crab
 rash
 hawk
 wong
-pimp
+kilt
 neal
 cuba
 buys
@@ -2208,7 +2208,7 @@ iran
 dorm
 barb
 maps
-ammo
+dams
 luca
 kitt
 vile
@@ -2277,7 +2277,7 @@ cuff
 jude
 ravi
 nico
-bong
+yams
 pike
 slot
 roam
@@ -2309,7 +2309,7 @@ phew
 heap
 pins
 lars
-colt
+foal
 edna
 feng
 cass
@@ -2396,7 +2396,7 @@ damp
 oral
 vein
 cain
-hash
+fizz
 dawg
 perp
 hola
@@ -2465,7 +2465,7 @@ chug
 hare
 yuki
 pits
-shag
+loom
 amos
 katy
 dart
@@ -2675,7 +2675,7 @@ shen
 haha
 dina
 rave
-japs
+webs
 zhou
 para
 peer
@@ -2801,7 +2801,7 @@ toot
 loco
 mika
 hymn
-gore
+gust
 kali
 lyla
 pant
@@ -2865,7 +2865,7 @@ skis
 lash
 vans
 ipod
-nuke
+pave
 katz
 khun
 lima
@@ -2878,13 +2878,13 @@ pups
 soar
 noir
 wook
-anus
+yolk
 bias
 pods
 sook
 burr
 dada
-perv
+pane
 kobe
 kaos
 wigs
@@ -3255,8 +3255,8 @@ jefe
 tino
 swag
 comp
-mata
-klan
+node
+hone
 dune
 axes
 apos
@@ -3349,13 +3349,13 @@ oink
 rigs
 lula
 gita
-robs
+rims
 xbox
 peri
 hess
 miao
 milt
-bala
+tubs
 cuss
 ergo
 jugs
@@ -3374,7 +3374,7 @@ capt
 nola
 tuba
 auld
-lewd
+lull
 chem
 cues
 leif
@@ -3431,7 +3431,7 @@ fide
 lill
 curd
 yuka
-gory
+wavy
 eyre
 beet
 minh
@@ -3466,7 +3466,7 @@ luau
 sped
 bibi
 apex
-robo
+coax
 kiwi
 pail
 bots
@@ -3525,7 +3525,7 @@ bloc
 clog
 lien
 moot
-opus
+emit
 trav
 vino
 goto
@@ -3962,7 +3962,7 @@ focus
 opens
 exist
 issue
-sword
+lemon
 kinda
 mayor
 staff

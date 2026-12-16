@@ -12,17 +12,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,12 +41,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kryptos.android.files.overwrite
 import com.kryptos.android.R
 import com.kryptos.android.security.launchFromApp
 import com.kryptos.android.core.CipherException
@@ -76,6 +83,12 @@ fun StegoScreen(modifier: Modifier = Modifier) {
         revealed = ""
         pngToSave = null
     }
+    fun clearPhoto() {
+        pickedUri = null
+        status = null
+        revealed = ""
+        pngToSave = null
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { onPicked(it) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { onPicked(it) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
@@ -89,9 +102,7 @@ fun StegoScreen(modifier: Modifier = Modifier) {
             busy = true
             scope.launch {
                 val ok = withContext(Dispatchers.IO + NonCancellable) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
-                    }.getOrDefault(false)
+                    runCatching { context.contentResolver.overwrite(uri) { it.write(bytes) } }.isSuccess
                 }
                 busy = false
                 status = context.getString(if (ok) R.string.saved_as_file else R.string.save_failed)
@@ -132,15 +143,31 @@ fun StegoScreen(modifier: Modifier = Modifier) {
             val shape = RoundedCornerShape(KShape.cornerSmall)
             val bmp = preview
             if (bmp != null) {
-                Image(
-                    bmp.asImageBitmap(), null,
-                    Modifier
-                        .fillMaxWidth()
-                        .height(170.dp)
-                        .clip(shape)
-                        .quietClickable { picker.launchFromApp("image/*") },
-                    contentScale = ContentScale.Crop,
-                )
+                val windowHeight = LocalWindowInfo.current.containerDpSize.height
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val tallest = minOf(PREVIEW_MAX_HEIGHT, windowHeight * PREVIEW_WINDOW_SHARE)
+                        .coerceAtLeast(PREVIEW_MIN_HEIGHT)
+                    Image(
+                        bmp.asImageBitmap(), null,
+                        Modifier
+                            .fillMaxWidth()
+                            .height((maxWidth / 2).coerceIn(PREVIEW_MIN_HEIGHT, tallest))
+                            .clip(shape)
+                            .quietClickable { picker.launchFromApp("image/*") },
+                        contentScale = ContentScale.Crop,
+                    )
+                    if (!busy) {
+                        GlassIconButton(
+                            Icons.Default.Close,
+                            stringResource(R.string.remove),
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(PHOTO_CLEAR_INSET),
+                            size = PHOTO_CLEAR_SIZE,
+                            tint = K.textPrimary,
+                        ) { clearPhoto() }
+                    }
+                }
             } else {
                 Box(
                     Modifier
@@ -177,9 +204,14 @@ fun StegoScreen(modifier: Modifier = Modifier) {
                 placeholder = stringResource(R.string.shared_secret),
                 password = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                error = if (hiding && password.isNotEmpty() && password.length < KryptosCore.MIN_PASSWORD_LENGTH) {
+                    stringResource(R.string.password_min_length)
+                } else {
+                    null
+                },
             )
             if (hiding) {
-                FieldLabel(stringResource(R.string.label_secret_message))
+                FieldLabel(stringResource(R.string.label_message_text))
                 KTextField(message, { message = it }, minLines = 4, maxLines = 8)
             }
             PrimaryButton(
@@ -261,7 +293,13 @@ fun StegoScreen(modifier: Modifier = Modifier) {
         if (revealed.isNotEmpty()) {
             GlassCard {
                 FieldLabel(stringResource(R.string.label_hidden_message))
-                Text(linkedText(revealed, K.link), fontSize = 16.sp, color = K.textPrimary)
+                Text(
+                    linkedText(revealed, K.link),
+                    fontSize = 16.sp,
+                    color = K.textPrimary,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.ContentOrLtr),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 SecondaryButton(
                     stringResource(R.string.copy),
                     Modifier.fillMaxWidth(),
@@ -328,3 +366,9 @@ private fun exifRotation(context: Context, uri: Uri): Float = runCatching {
 private fun Bitmap.rotated(degrees: Float): Bitmap =
     if (degrees == 0f) this
     else Bitmap.createBitmap(this, 0, 0, width, height, Matrix().apply { postRotate(degrees) }, true)
+
+private val PREVIEW_MIN_HEIGHT = 170.dp
+private val PREVIEW_MAX_HEIGHT = 280.dp
+private const val PREVIEW_WINDOW_SHARE = 0.45f
+private val PHOTO_CLEAR_SIZE = 34.dp
+private val PHOTO_CLEAR_INSET = 8.dp

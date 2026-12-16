@@ -1,0 +1,5 @@
+IMPORTANTE: para que los modos esteganográficos y el cifrado funcionen bien, todos los participantes del chat deben actualizar la app.
+
+Soporte para español. Optimización para dispositivos Fold. Selección automática del contacto para cifrar. Soporte para grupos (actualmente en beta). Cifrado de archivos (se puede activar en los ajustes del teclado). Almacenamiento optimizado del historial de chats. Comparación de claves en los chats. Bibliotecas actualizadas.
+
+Otras correcciones y cambios.

@@ -9,6 +9,12 @@
             "value": "Wähle zuerst einen Kontakt"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Primero elige un contacto"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -43,6 +49,12 @@
             "value": "Leeren"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -75,6 +87,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Die Zwischenablage ist leer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El portapapeles está vacío."
           }
         },
         "fa": {
@@ -112,6 +130,12 @@
             "value": "Eingabefeld"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Campo de mensaje"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -146,6 +170,12 @@
             "value": "Kontakt"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contacto"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -172,70 +202,82 @@
         }
       }
     },
-    "Could not decrypt — check the profile and contact": {
+    "Could not decrypt — check the profile and contact. Also update Kryptos if it has not been updated, new and old versions are not compatible, all users must update to the latest version.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Entschlüsseln fehlgeschlagen — prüfe Profil und Kontakt"
+            "value": "Entschlüsseln fehlgeschlagen — prüfe Profil und Kontakt. Aktualisiere außerdem Kryptos, falls es nicht aktualisiert ist, neue und alte Versionen sind nicht kompatibel, alle Nutzer müssen auf die neueste Version aktualisieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo descifrar: comprueba el perfil y el contacto. Además, actualiza Kryptos si no está actualizado, las versiones nuevas y antiguas no son compatibles, todos los usuarios deben actualizar a la versión más reciente."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "رمزگشایی نشد — نمایه و مخاطب را بررسی کنید"
+            "value": "رمزگشایی نشد — نمایه و مخاطب را بررسی کنید. همچنین اگر Kryptos به‌روز نشده است، آن را به‌روز کنید، نسخه‌های جدید و قدیمی با هم سازگار نیستند، همه کاربران باید به جدیدترین نسخه به‌روز کنند."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Não foi possível descriptografar — confira o perfil e o contato"
+            "value": "Não foi possível descriptografar — confira o perfil e o contato. Além disso, atualize o Kryptos se ele não estiver atualizado, as versões novas e antigas não são compatíveis, todos os usuários devem atualizar para a versão mais recente."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось расшифровать — проверьте профиль и контакт"
+            "value": "Не удалось расшифровать — проверьте профиль и контакт. Также обновите Kryptos, если он не обновлён, в новых и старых версиях нет совместимости, все пользователи должны быть обновлены до новейшей версии."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "解密失败——请检查个人资料和联系人"
+            "value": "解密失败——请检查个人资料和联系人。另外，如果 Kryptos 尚未更新，请更新它，新旧版本不兼容，所有用户都必须更新到最新版本。"
           }
         }
       }
     },
-    "Could not decrypt — different profile/contact, or the message is damaged": {
+    "Could not decrypt — different profile/contact, or the message is damaged. Also update Kryptos if it has not been updated, new and old versions are not compatible, all users must update to the latest version.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Entschlüsseln fehlgeschlagen — anderes Profil bzw. anderer Kontakt, oder die Nachricht ist beschädigt"
+            "value": "Entschlüsseln fehlgeschlagen — anderes Profil bzw. anderer Kontakt, oder die Nachricht ist beschädigt. Aktualisiere außerdem Kryptos, falls es nicht aktualisiert ist, neue und alte Versionen sind nicht kompatibel, alle Nutzer müssen auf die neueste Version aktualisieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo descifrar: el perfil o el contacto no coinciden, o el mensaje está dañado. Además, actualiza Kryptos si no está actualizado, las versiones nuevas y antiguas no son compatibles, todos los usuarios deben actualizar a la versión más reciente."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "رمزگشایی نشد — نمایه یا مخاطب دیگری است، یا پیام آسیب دیده"
+            "value": "رمزگشایی نشد — نمایه یا مخاطب دیگری است، یا پیام آسیب دیده. همچنین اگر Kryptos به‌روز نشده است، آن را به‌روز کنید، نسخه‌های جدید و قدیمی با هم سازگار نیستند، همه کاربران باید به جدیدترین نسخه به‌روز کنند."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Não foi possível descriptografar — outro perfil ou contato, ou a mensagem está danificada"
+            "value": "Não foi possível descriptografar — outro perfil ou contato, ou a mensagem está danificada. Além disso, atualize o Kryptos se ele não estiver atualizado, as versões novas e antigas não são compatíveis, todos os usuários devem atualizar para a versão mais recente."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось расшифровать — другой профиль/контакт или сообщение повреждено"
+            "value": "Не удалось расшифровать — другой профиль/контакт или сообщение повреждено. Также обновите Kryptos, если он не обновлён, в новых и старых версиях нет совместимости, все пользователи должны быть обновлены до новейшей версии."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "解密失败——个人资料或联系人不对，或消息已损坏"
+            "value": "解密失败——个人资料或联系人不对，或消息已损坏。另外，如果 Kryptos 尚未更新，请更新它，新旧版本不兼容，所有用户都必须更新到最新版本。"
           }
         }
       }
@@ -246,6 +288,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verschlüsseln fehlgeschlagen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo cifrar"
           }
         },
         "fa": {
@@ -282,6 +330,12 @@
             "value": "Entschlüsselt · %@"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descifrado · %@"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -314,6 +368,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verschlüsselt für %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cifrado para %@"
           }
         },
         "fa": {
@@ -350,6 +410,12 @@
             "value": "Gib einen Text ein."
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe algún texto."
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -382,6 +448,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Links öffnen sich in der Kryptos-App."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los enlaces se abren en la app Kryptos."
           }
         },
         "fa": {
@@ -419,6 +491,12 @@
             "value": "Gesperrt — Kryptos öffnen und entsperren"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bloqueado: abre Kryptos y desbloquéalo"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -452,6 +530,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gesperrt — entsperre die App, um zu verschlüsseln"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bloqueado: desbloquéalo para usar el cifrado"
           }
         },
         "fa": {
@@ -488,6 +572,12 @@
             "value": "Keine Kontakte in diesem Profil"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay contactos en este perfil"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -522,6 +612,12 @@
             "value": "Keine Nachricht — füge sie in das Feld ein oder kopiere sie"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ningún mensaje: pégalo en el campo o cópialo"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -554,6 +650,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Noch keine zuletzt verwendeten Emoji — wähle unten eine Kategorie"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no hay emojis recientes: elige una categoría abajo"
           }
         },
         "fa": {
@@ -591,6 +693,12 @@
             "value": "Im Passwortfeld nicht verfügbar"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No disponible en un campo de contraseña"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -623,6 +731,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Öffne die Kryptos-App und füge einen Kontakt hinzu."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre la app Kryptos y añade un contacto."
           }
         },
         "fa": {
@@ -659,6 +773,12 @@
             "value": "Einfügen"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pegar"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -685,6 +805,46 @@
         }
       }
     },
+    "The secure session with this contact is gone. Exchange keys with the other person again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die sichere Sitzung mit diesem Kontakt ist verloren. Tausche die Schlüssel erneut mit deinem Gesprächspartner aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La sesión segura con este contacto se ha perdido. Vuelve a intercambiar claves con tu interlocutor."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نشست امن با این مخاطب از میان رفته است. دوباره با طرف گفت‌وگو کلیدها را رد و بدل کنید."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A sessão segura com este contato acabou. Troque as chaves com seu interlocutor novamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Защищённая сессия с этим контактом потеряна. Обменяйтесь ключами с собеседником ещё раз."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与该联系人的安全会话已丢失。请与对方重新交换密钥。"
+          }
+        }
+      }
+    },
     "This app will not let the keyboard clear the field — encrypt in the Kryptos app instead.": {
       "extractionState": "manual",
       "localizations": {
@@ -692,6 +852,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Diese App lässt die Tastatur das Feld nicht leeren - verschlüssle stattdessen in der Kryptos-App."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta app no permite que el teclado borre el campo. Cifra en la app Kryptos."
           }
         },
         "fa": {
@@ -728,6 +894,12 @@
             "value": "Aktiviere für die Verschlüsselung „Vollen Zugriff“ in den Tastatureinstellungen."
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para cifrar, activa “Acceso total” en los ajustes del teclado."
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -760,6 +932,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tippe oder füge Text ein — der Messenger sieht ihn erst, wenn er verschlüsselt ist"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe o pega texto: la app de mensajería no lo verá hasta que esté cifrado"
           }
         },
         "fa": {
@@ -797,6 +975,12 @@
             "value": "Kryptos entsperren"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloquear Kryptos"
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -819,6 +1003,128 @@
           "stringUnit": {
             "state": "translated",
             "value": "解锁 Kryptos"
+          }
+        }
+      }
+    },
+    "Gallery": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Galerie"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Galería"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "گالری"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Galeria"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Галерея"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图库"
+          }
+        }
+      }
+    },
+    "Files": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dateien"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivos"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فایل‌ها"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arquivos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
+          }
+        }
+      }
+    },
+    "Group updated": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gruppe aktualisiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grupo actualizado"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "گروه به‌روز شد"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grupo atualizado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Группа обновлена"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "群组已更新"
           }
         }
       }

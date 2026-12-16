@@ -2,6 +2,7 @@ package com.kryptos.android.ui
 
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.outlined.FileCopy
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kryptos.android.R
@@ -69,6 +72,11 @@ fun QuickScreen(modifier: Modifier = Modifier) {
                 placeholder = stringResource(R.string.shared_secret),
                 password = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                error = if (encrypting && password.isNotEmpty() && password.length < KryptosCore.MIN_PASSWORD_LENGTH) {
+                    stringResource(R.string.password_min_length)
+                } else {
+                    null
+                },
             )
             FieldLabel(stringResource(if (encrypting) R.string.label_message_text else R.string.label_encrypted_block))
             KTextField(
@@ -158,7 +166,9 @@ private fun ResultCard(result: String, encrypting: Boolean) {
             fontSize = if (encrypting) 13.sp else 16.sp,
             fontFamily = if (encrypting) FontFamily.Monospace else null,
             color = K.textPrimary,
+            style = LocalTextStyle.current.copy(textDirection = TextDirection.ContentOrLtr),
             modifier = Modifier
+                .fillMaxWidth()
                 .heightIn(max = 220.dp)
                 .verticalScroll(rememberScrollState()),
         )

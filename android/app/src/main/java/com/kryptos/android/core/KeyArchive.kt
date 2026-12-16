@@ -5,9 +5,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
+import java.util.Base64
 
 @Serializable
 data class ArchivedContact(val fingerprint: String, val displayName: String)
+
+@Serializable
+data class ArchivedFile(val id: String, val key: String, val size: Long, val name: String, val mime: String) {
+    override fun toString(): String = "ArchivedFile(size=$size)"
+}
 
 @Serializable
 data class ArchivedMessage(
@@ -16,12 +22,23 @@ data class ArchivedMessage(
     val mine: Boolean,
     val date: Long,
     val expiresAfter: Double? = null,
+    val file: ArchivedFile? = null,
+    val sender: String? = null,
+    val event: String? = null,
 ) {
     override fun toString(): String = "ArchivedMessage(id=$id, mine=$mine, date=$date)"
 }
 
 @Serializable
 data class ArchivedRetired(val signedPreKeyId: Long, val kyberPreKeyId: Long, val retiredAt: Long)
+
+@Serializable
+data class ArchivedPeerKey(val bundle: String, val addedAt: Long)
+
+@Serializable
+data class ArchivedSession(val record: String, val shelvedAt: Long) {
+    override fun toString(): String = "ArchivedSession(shelvedAt=$shelvedAt)"
+}
 
 @Serializable
 data class ArchivedProfile(
@@ -43,6 +60,7 @@ data class ArchivedProfile(
     val retired: List<ArchivedRetired> = emptyList(),
     val autoDelete: Map<String, Double> = emptyMap(),
     val pinned: List<String> = emptyList(),
+    val verified: List<String> = emptyList(),
     val usedPreKeys: List<String> = emptyList(),
     val seenIncoming: List<String> = emptyList(),
     val contacts: List<ArchivedContact> = emptyList(),
@@ -52,7 +70,10 @@ data class ArchivedProfile(
     val sessions: Map<String, String> = emptyMap(),
     val identities: Map<String, String> = emptyMap(),
     val usedBaseKeys: List<String> = emptyList(),
+    val peerKeys: Map<String, ArchivedPeerKey> = emptyMap(),
+    val shelves: Map<String, List<ArchivedSession>> = emptyMap(),
     val chats: Map<String, List<ArchivedMessage>> = emptyMap(),
+    val groups: String? = null,
 ) {
     override fun toString(): String = "ArchivedProfile(id=$id, contacts=${contacts.size})"
 }
@@ -93,7 +114,8 @@ data class KeyArchive(
         const val MAGIC = "keys"
         const val VERSION = 1
         const val MIN_PASSWORD_LENGTH = 8
-        const val MAX_FILE_BYTES = 8 * 1024 * 1024
+        const val MAX_FILE_BYTES = 48 * 1024 * 1024
+        const val MAX_CONTENT_BYTES = 64 * 1024 * 1024
 
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -103,8 +125,10 @@ data class KeyArchive(
             if (archive.isEmpty) throw ArchiveException(ArchiveException.Kind.NOTHING_TO_EXPORT)
             val plain = wipingBytes { json.encodeToStream(serializer(), archive, it) }
             try {
-                if (plain.size > Deflate.MAX_OUTPUT) throw ArchiveException(ArchiveException.Kind.TOO_LARGE)
-                return WireFormat.token(PasswordCipher.encrypt(plain, password))
+                if (plain.size > MAX_CONTENT_BYTES) throw ArchiveException(ArchiveException.Kind.TOO_LARGE)
+                val text = Base64.getUrlEncoder().withoutPadding().encodeToString(PasswordCipher.encrypt(plain, password))
+                if (text.length > MAX_FILE_BYTES) throw ArchiveException(ArchiveException.Kind.TOO_LARGE)
+                return text
             } finally {
                 plain.fill(0)
             }
@@ -112,10 +136,10 @@ data class KeyArchive(
 
         @OptIn(ExperimentalSerializationApi::class)
         fun open(text: String, password: String): KeyArchive {
-            val raw = WireFormat.tokenBytes(text.trim())
+            val raw = runCatching { Base64.getUrlDecoder().decode(text.trim()) }.getOrNull()
                 ?: throw ArchiveException(ArchiveException.Kind.UNREADABLE)
             val plain = try {
-                PasswordCipher.decrypt(raw, password)
+                PasswordCipher.decrypt(raw, password, MAX_CONTENT_BYTES)
             } catch (e: Exception) {
                 throw ArchiveException(ArchiveException.Kind.UNREADABLE)
             }

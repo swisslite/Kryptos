@@ -55,24 +55,35 @@ enum KeychainProbe {
 /// Advisory lock shared by the app and the keyboard. Best effort: when the lock cannot be taken
 /// within the timeout the work runs anyway, exactly as it did before the lock existed.
 enum SharedLock {
-    static func withLock<T>(_ name: String, timeout: TimeInterval = 2, _ body: () throws -> T) rethrows -> T {
+    private static func acquire(_ name: String, timeout: TimeInterval) -> Int32? {
         let url = AppGroup.container.appendingPathComponent("kryptos-\(name).lock")
         let descriptor = open(url.path, O_CREAT | O_RDWR, 0o600)
-        guard descriptor >= 0 else { return try body() }
-        var held = false
+        guard descriptor >= 0 else { return nil }
         let deadline = Date().addingTimeInterval(timeout)
-        while true {
-            if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
-                held = true
-                break
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            if Date() >= deadline {
+                close(descriptor)
+                return nil
             }
-            if Date() >= deadline { break }
             usleep(5_000)
         }
-        defer {
-            if held { flock(descriptor, LOCK_UN) }
-            close(descriptor)
-        }
+        return descriptor
+    }
+
+    private static func release(_ descriptor: Int32) {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
+
+    static func withLock<T>(_ name: String, timeout: TimeInterval = 2, _ body: () throws -> T) rethrows -> T {
+        let descriptor = acquire(name, timeout: timeout)
+        defer { if let descriptor { release(descriptor) } }
+        return try body()
+    }
+
+    static func whenHeld<T>(_ name: String, timeout: TimeInterval = 2, _ body: () throws -> T) rethrows -> T? {
+        guard let descriptor = acquire(name, timeout: timeout) else { return nil }
+        defer { release(descriptor) }
         return try body()
     }
 }
@@ -272,6 +283,31 @@ enum SharedStore {
         }
     }
 
+    enum SwapResult { case done, conflict, failed }
+
+    static func replace(_ name: String, with data: Data, expecting current: Data?) -> SwapResult {
+        switch backend {
+        case .keychain(let group):
+            return kcReplace(data, name: name, group: group, expecting: current)
+        case .appGroupFile:
+            let url = fileURL(name, base: AppGroup.container)
+            return SharedLock.whenHeld(name) { fileReplace(data, at: url, expecting: current) } ?? .failed
+        case .localFile:
+            return fileReplace(data, at: fileURL(name, base: localBase), expecting: current)
+        }
+    }
+
+    private static func fileReplace(_ data: Data, at url: URL, expecting current: Data?) -> SwapResult {
+        let stored: Data?
+        switch fileReadStrict(url) {
+        case .found(let found): stored = found
+        case .absent: stored = nil
+        case .unavailable: return .failed
+        }
+        guard stored == current else { return .conflict }
+        return writeFile(data, to: url) ? .done : .failed
+    }
+
     static func writeFile(_ data: Data, to url: URL) -> Bool {
         guard (try? data.write(to: url, options: [.atomic, .completeFileProtection])) != nil else { return false }
         excludeFromBackup(url)
@@ -375,7 +411,7 @@ enum SharedStore {
     }
 
     private static func keychainUsable(group: String) -> Bool {
-        let probe = "kryptos.kc.probe"
+        let probe = "kryptos.kc.probe.\(ProcessInfo.processInfo.processIdentifier)"
         kcDelete(probe, group: group)
         guard kcSave(Data([1]), name: probe, group: group) else { return false }
         let ok = kcLoad(probe, group: group) != nil
@@ -394,17 +430,62 @@ enum SharedStore {
          kSecAttrAccessGroup as String: group]
     }
 
+    private static func kcTag(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+
+    private static func kcValue(_ data: Data) -> [String: Any] {
+        [kSecValueData as String: data,
+         kSecAttrAccessible as String: accessibility,
+         kSecAttrGeneric as String: kcTag(data)]
+    }
+
     @discardableResult
     private static func kcSave(_ data: Data, name: String, group: String) -> Bool {
-        var item = kcBase(name, group: group)
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = accessibility
-        let status = SecItemAdd(item as CFDictionary, nil)
+        let value = kcValue(data)
+        let status = SecItemAdd(kcBase(name, group: group).merging(value) { $1 } as CFDictionary, nil)
         if status == errSecSuccess { return true }
         guard status == errSecDuplicateItem else { return false }
-        let update: [String: Any] = [kSecValueData as String: data,
-                                     kSecAttrAccessible as String: accessibility]
-        return SecItemUpdate(kcBase(name, group: group) as CFDictionary, update as CFDictionary) == errSecSuccess
+        return SecItemUpdate(kcBase(name, group: group) as CFDictionary, value as CFDictionary) == errSecSuccess
+    }
+
+    private static func kcReplace(_ data: Data, name: String, group: String, expecting current: Data?) -> SwapResult {
+        let value = kcValue(data)
+        guard let current else {
+            switch SecItemAdd(kcBase(name, group: group).merging(value) { $1 } as CFDictionary, nil) {
+            case errSecSuccess: return .done
+            case errSecDuplicateItem: return .conflict
+            default: return .failed
+            }
+        }
+        var tagged = kcBase(name, group: group)
+        tagged[kSecAttrGeneric as String] = kcTag(current)
+        switch SecItemUpdate(tagged as CFDictionary, value as CFDictionary) {
+        case errSecSuccess: return .done
+        case errSecItemNotFound: break
+        default: return .failed
+        }
+        for matchDate in [true, false] {
+            var read = kcBase(name, group: group)
+            read[kSecReturnData as String] = true
+            read[kSecReturnAttributes as String] = true
+            read[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: AnyObject?
+            let status = SecItemCopyMatching(read as CFDictionary, &result)
+            if status == errSecItemNotFound { return .conflict }
+            guard status == errSecSuccess, let found = result as? [String: Any],
+                  let stored = found[kSecValueData as String] as? Data else { return .failed }
+            guard stored == current else { return .conflict }
+            var untagged = kcBase(name, group: group)
+            if matchDate {
+                guard let modified = found[kSecAttrModificationDate as String] else { continue }
+                untagged[kSecAttrModificationDate as String] = modified
+            }
+            switch SecItemUpdate(untagged as CFDictionary, value as CFDictionary) {
+            case errSecSuccess: return .done
+            case errSecItemNotFound: continue
+            default: return .failed
+            }
+        }
+        return .conflict
     }
 
     private static func kcLoad(_ name: String, group: String) -> Data? {

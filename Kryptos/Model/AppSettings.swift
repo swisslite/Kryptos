@@ -68,16 +68,27 @@ extension KeyboardConfig.KeySize {
     }
 }
 
+extension KeyboardConfig.KeyDimensions {
+    var title: LocalizedStringKey {
+        switch self {
+        case .small: return "keysize.small"
+        case .medium: return "keysize.medium"
+        case .large: return "keysize.large"
+        }
+    }
+}
+
 @MainActor
 final class AppSettings: ObservableObject {
     enum LanguageChoice: String, CaseIterable, Identifiable {
-        case auto, german, english, portuguese, russian, persian, chinese
+        case auto, german, english, spanish, portuguese, russian, persian, chinese
         var id: String { rawValue }
         var title: Text {
             switch self {
             case .auto: return Text("Automatic")
             case .german: return Text(verbatim: "Deutsch")
             case .english: return Text(verbatim: "English")
+            case .spanish: return Text(verbatim: "Español")
             case .portuguese: return Text(verbatim: "Português (Brasil)")
             case .russian: return Text(verbatim: "Русский")
             case .persian: return Text(verbatim: "فارسی")
@@ -138,10 +149,6 @@ final class AppSettings: ObservableObject {
         didSet { persistKeyboard() }
     }
 
-    @Published var keyboardShield: Bool {
-        didSet { persistKeyboard() }
-    }
-
     @Published var keyboardFieldSize: KeyboardConfig.FieldSize {
         didSet { persistKeyboard() }
     }
@@ -150,7 +157,15 @@ final class AppSettings: ObservableObject {
         didSet { persistKeyboard() }
     }
 
+    @Published var keyboardKeyDimensions: KeyboardConfig.KeyDimensions {
+        didSet { persistKeyboard() }
+    }
+
     @Published var keyboardKeyPreview: Bool {
+        didSet { persistKeyboard() }
+    }
+
+    @Published var keyboardFiles: Bool {
         didSet { persistKeyboard() }
     }
 
@@ -209,14 +224,14 @@ final class AppSettings: ObservableObject {
 
     @Published var uiTheme: String {
         didSet {
-            guard !loading else { return }
+            guard !loading, !unread else { return }
             InterfaceConfig.setTheme(uiTheme)
         }
     }
 
     @Published var uiLanguage: String {
         didSet {
-            guard !loading else { return }
+            guard !loading, !unread else { return }
             InterfaceConfig.setLanguage(uiLanguage)
             AppLanguage.apply(uiLanguage)
         }
@@ -224,7 +239,7 @@ final class AppSettings: ObservableObject {
 
     @Published var hiddenTabs: Set<AppTab> {
         didSet {
-            guard !loading else { return }
+            guard !loading, !unread else { return }
             InterfaceConfig.setHiddenTabs(hiddenTabs.map(\.rawValue))
         }
     }
@@ -256,6 +271,21 @@ final class AppSettings: ObservableObject {
     }
 
     private var loading = false
+    private var unread = false
+
+    func refresh() {
+        if unread {
+            guard PrivacyConfig.isReadable else { return }
+            unread = false
+            reloadAfterWipe()
+            return
+        }
+        let compose = KeyboardConfig.compose
+        guard compose != keyboardCompose else { return }
+        loading = true
+        keyboardCompose = compose
+        loading = false
+    }
 
     func reloadAfterWipe() {
         loading = true
@@ -272,10 +302,11 @@ final class AppSettings: ObservableObject {
         keyboardAutocorrect = KeyboardConfig.autocorrect
         keyboardAutoCaps = KeyboardConfig.autoCaps
         keyboardComposeToggle = KeyboardConfig.composeToggle
-        keyboardShield = KeyboardConfig.shield
         keyboardFieldSize = KeyboardConfig.fieldSize
         keyboardKeySize = KeyboardConfig.keySize
+        keyboardKeyDimensions = KeyboardConfig.keyDimensions
         keyboardKeyPreview = KeyboardConfig.keyPreview
+        keyboardFiles = KeyboardConfig.files
         keyboardLanguages = KeyboardConfig.languages
         appLock = PrivacyConfig.appLock
         appLockCodeOnly = PrivacyConfig.appLockCodeOnly
@@ -308,10 +339,11 @@ final class AppSettings: ObservableObject {
         keyboardAutocorrect = KeyboardConfig.autocorrect
         keyboardAutoCaps = KeyboardConfig.autoCaps
         keyboardComposeToggle = KeyboardConfig.composeToggle
-        keyboardShield = KeyboardConfig.shield
         keyboardFieldSize = KeyboardConfig.fieldSize
         keyboardKeySize = KeyboardConfig.keySize
+        keyboardKeyDimensions = KeyboardConfig.keyDimensions
         keyboardKeyPreview = KeyboardConfig.keyPreview
+        keyboardFiles = KeyboardConfig.files
         keyboardLanguages = KeyboardConfig.languages
         langsExplicit = KeyboardConfig.storedLanguages != nil
         appLock = PrivacyConfig.appLock
@@ -326,25 +358,26 @@ final class AppSettings: ObservableObject {
         uiTheme = InterfaceConfig.theme
         uiLanguage = InterfaceConfig.language
         hiddenTabs = Set(InterfaceConfig.hiddenTabs.compactMap(AppTab.init(rawValue:)).filter(\.canHide))
+        unread = !PrivacyConfig.isReadable
     }
 
     private func persist() {
-        guard !loading else { return }
+        guard !loading, !unread else { return }
         ChatStego.save(enabled: chatStegoEnabled, language: chatStegoLanguage.rawValue, mode: chatStegoMode)
     }
     private func persistKeyboard() {
-        guard !loading else { return }
+        guard !loading, !unread else { return }
         KeyboardConfig.save(haptics: keyboardHaptics, vibration: keyboardVibration, compose: keyboardCompose,
                             sounds: keyboardSounds, autoDecrypt: keyboardAutoDecrypt,
                             suggestions: keyboardSuggestions, emoji: keyboardEmoji,
                             autocorrect: keyboardAutocorrect, composeToggle: keyboardComposeToggle,
-                            shield: keyboardShield,
                             languages: langsExplicit ? keyboardLanguages : nil,
                             fieldSize: keyboardFieldSize, keySize: keyboardKeySize,
-                            keyPreview: keyboardKeyPreview, autoCaps: keyboardAutoCaps)
+                            keyPreview: keyboardKeyPreview, autoCaps: keyboardAutoCaps,
+                            keyDimensions: keyboardKeyDimensions, files: keyboardFiles)
     }
     private func persistPrivacy() {
-        guard !loading else { return }
+        guard !loading, !unread else { return }
         PrivacyConfig.save(appLock: appLock, shield: privacyShield,
                            clipboardLocalOnly: clipboardLocalOnly, clipboardExpiry: clipboardExpiry,
                            clipboardAutoDecrypt: clipboardAutoDecrypt, lengthPadding: lengthPadding,
@@ -360,6 +393,7 @@ final class AppSettings: ObservableObject {
         case .chinese: return .chinese
         case .persian: return .persian
         case .portuguese: return .portuguese
+        case .spanish: return .spanish
         case .auto: return .forSystem()
         }
     }

@@ -969,7 +969,7 @@ streit
 sprich
 gingen
 bad
-kugel
+weiden
 rauf
 flug
 halbe
@@ -1358,7 +1358,7 @@ achten
 hosen
 kurze
 scheck
-fresse
+witwer
 zeuge
 west
 revier
@@ -1456,7 +1456,7 @@ schaue
 text
 earl
 staub
-kugeln
+sporen
 ratte
 testen
 gegner
@@ -1628,7 +1628,7 @@ lerne
 rettet
 jahres
 pilot
-colt
+klotz
 grade
 leib
 stecke
@@ -1765,7 +1765,7 @@ tal
 deins
 witwe
 gerede
-betrug
+kohlen
 trauer
 bilden
 rand
@@ -1799,7 +1799,7 @@ privat
 heb
 eimer
 blasen
-rakete
+frack
 salz
 unfair
 esel
@@ -1818,13 +1818,13 @@ traue
 thron
 zelt
 akzent
-truppe
+knappe
 walt
 chip
 lernst
 krise
 kekse
-penis
+komet
 profi
 whisky
 angeln
@@ -1907,7 +1907,7 @@ hurra
 medien
 faul
 dient
-klinge
+spesen
 seist
 like
 sofa
@@ -1932,7 +1932,7 @@ bahn
 turm
 mine
 baden
-panzer
+karo
 bach
 leiser
 stirn
@@ -2139,7 +2139,7 @@ kalten
 eid
 zweit
 pfad
-mafia
+geiger
 wellen
 ketten
 reist
@@ -2212,7 +2212,7 @@ first
 blutet
 gauner
 tafel
-kacke
+pfand
 ruder
 vollen
 wohnte
@@ -2254,7 +2254,7 @@ ufer
 schrie
 bezirk
 herrje
-henker
+hirte
 braun
 halle
 frost
@@ -2376,7 +2376,7 @@ gin
 liter
 patty
 welle
-haft
+kahl
 knallt
 tresor
 amber
@@ -2487,7 +2487,7 @@ rang
 chan
 beutel
 klient
-schiss
+prise
 kopien
 nonne
 lecken
@@ -2498,7 +2498,7 @@ regie
 merk
 boote
 gasse
-tussi
+salbe
 reite
 radar
 strich
@@ -2506,7 +2506,7 @@ maler
 boxer
 rasch
 narben
-dolch
+kurven
 fielen
 blass
 look
@@ -2565,7 +2565,7 @@ klarer
 outfit
 reinen
 pest
-vagina
+bohne
 zoll
 region
 riefen
@@ -2872,7 +2872,7 @@ sattel
 intakt
 poesie
 yen
-sperma
+kranz
 wildes
 buddha
 bonus
@@ -2895,7 +2895,7 @@ heer
 schuft
 drohte
 codes
-bumsen
+rippe
 taktik
 clowns
 freies
@@ -2941,13 +2941,13 @@ jens
 kiki
 munter
 karma
-busen
+jacken
 bitter
 beeile
 effekt
 latein
 arena
-luder
+punsch
 werke
 jage
 pakt
@@ -3050,7 +3050,7 @@ schuf
 betrag
 schwor
 flogen
-kondom
+zimt
 karton
 obhut
 hydra
@@ -3232,9 +3232,9 @@ pfeile
 tuck
 abgang
 ernten
-lanze
+ochse
 verein
-yakuza
+rost
 comics
 starr
 friss
@@ -3271,7 +3271,7 @@ cooles
 anflug
 tanken
 newton
-speer
+arznei
 puff
 ablauf
 rollt
@@ -3298,7 +3298,7 @@ kurzes
 haupt
 umarme
 dankt
-armeen
+grips
 heu
 eule
 gunst
@@ -3519,7 +3519,7 @@ milde
 buben
 genies
 moira
-kacken
+spalte
 heft
 banner
 erbaut
@@ -3553,7 +3553,7 @@ surren
 haube
 fehl
 feen
-nippel
+monde
 balken
 acker
 takt
@@ -3585,7 +3585,7 @@ treuen
 frist
 scher
 snacks
-hoden
+mappe
 japp
 wehr
 machs
@@ -3624,7 +3624,7 @@ orakel
 gebote
 knaben
 lest
-trupp
+steil
 lotte
 schaum
 loft
@@ -3683,7 +3683,7 @@ avatar
 dulde
 grazie
 bikini
-furz
+kusine
 gong
 ada
 regelt
@@ -3814,7 +3814,7 @@ pilger
 hellen
 hobbys
 oliven
-flinte
+melken
 deo
 aufbau
 faire
@@ -3846,7 +3846,7 @@ ventil
 brise
 husch
 crews
-pimmel
+hocker
 wanzen
 spa
 umlauf
@@ -3930,7 +3930,7 @@ pokern
 miau
 kaff
 aura
-bumst
+brote
 grobe
 dixie
 beta
@@ -3997,7 +3997,7 @@ riemen
 kamt
 dorfes
 abteil
-valium
+puder
 zirkel
 werben
 taxis

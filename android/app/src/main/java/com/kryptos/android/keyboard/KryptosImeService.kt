@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -19,17 +20,19 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.text.method.LinkMovementMethod
 import android.text.method.ScrollingMovementMethod
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.Window
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
@@ -49,19 +52,17 @@ import androidx.customview.widget.ExploreByTouchHelper
 import com.kryptos.android.R
 import com.kryptos.android.core.CachePurge
 import com.kryptos.android.core.ExpiringCache
-import com.kryptos.android.core.LetterStego
-import com.kryptos.android.core.SmartTextStego
 import com.kryptos.android.core.TaskQueue
-import com.kryptos.android.core.TextStego
 import com.kryptos.android.core.sha256Hex
-import com.kryptos.android.core.WireFormat
 import com.kryptos.android.signal.AppSettingsStore
-import com.kryptos.android.signal.Contact
 import com.kryptos.android.signal.DecryptCacheKey
 import com.kryptos.android.signal.OwnCipherMarker
 import com.kryptos.android.screen.ScreenDecryptService
 import com.kryptos.android.screen.SendOutcome
 import com.kryptos.android.signal.SignalService
+import com.kryptos.android.signal.SignalWire
+import com.kryptos.android.store.SecureStore
+import com.kryptos.android.ui.FileSendActivity
 import com.kryptos.android.ui.MessageLinks
 import com.kryptos.android.ui.clipboardText
 import com.kryptos.android.ui.copyCipher
@@ -71,9 +72,21 @@ class KryptosImeService : InputMethodService() {
 
     override fun attachBaseContext(newBase: Context) {
         com.kryptos.android.store.SecureStore.init(newBase)
-        super.attachBaseContext(
-            runCatching { com.kryptos.android.AppLanguage.wrapLtr(newBase) }.getOrDefault(newBase),
-        )
+        super.attachBaseContext(newBase)
+        localizeResources()
+    }
+
+    private var resourcesLanguage: String? = null
+    private var localizedResources: Resources? = null
+
+    override fun getResources(): Resources = localizedResources ?: super.getResources()
+
+    private fun localizeResources(): Boolean {
+        val language = runCatching { AppSettingsStore.storedLanguage() }.getOrDefault("auto")
+        if (language == resourcesLanguage) return false
+        resourcesLanguage = language
+        localizedResources = runCatching { com.kryptos.android.AppLanguage.wrapLtr(baseContext).resources }.getOrNull()
+        return true
     }
 
     private val serviceInflater: LayoutInflater by lazy {
@@ -85,6 +98,7 @@ class KryptosImeService : InputMethodService() {
 
     private var selectedFingerprint: String? = null
     private var selectedProfileId: String? = null
+    private val autoContact = AutoContact()
     private var shiftState = 1
     private var autoShifted = false
     private var lastShiftTap = 0L
@@ -92,7 +106,7 @@ class KryptosImeService : InputMethodService() {
     private var lastPunctTap = 0L
     private var langCode = "en"
     private var enabledLangs = listOf("en")
-    private val langOrder = listOf("de", "en", "pt", "ru", "fa", "zh")
+    private val langOrder = listOf("de", "en", "es", "pt", "ru", "fa", "zh")
     private var otherKeyboards: List<OtherKeyboard> = emptyList()
     private var keyboardIds: List<String> = emptyList()
     private var symbols = false
@@ -103,6 +117,7 @@ class KryptosImeService : InputMethodService() {
     private var composeOn = false
     private var composeForced = false
     private var fieldSize = AppSettingsStore.FieldSize.SMALL
+    private var splitKeys = false
     private lateinit var panelColumn: LinearLayout
     private var draft = ""
     private var caret = 0
@@ -119,14 +134,17 @@ class KryptosImeService : InputMethodService() {
     private var punctOn = true
     private var punctDoubleOn = false
     private var keySize = AppSettingsStore.KeySize.MEDIUM
+    private var keyDimensions = AppSettingsStore.KeyDimensions.MEDIUM
     private var keyPreview = true
     private var sendAfterEncrypt = false
     private var voiceOn = false
+    private var filesOn = false
 
     private data class AutoFix(val original: String, val corrected: String, val separator: String, val at: Long)
     private var lastAutoFix: AutoFix? = null
 
     private var pendingFixTyped: String? = null
+    private var committedCipherTail: String? = null
 
     private var suggestionsStamp: List<Any?>? = null
 
@@ -143,13 +161,16 @@ class KryptosImeService : InputMethodService() {
     private val crypto = TaskQueue("kryptos-ime-crypto")
     private val suggest = TaskQueue("kryptos-ime-suggest")
     private var encryptInFlight = false
-    private val contacts: List<Contact> get() = SignalService.contacts.value
+    private var hostEdited = false
+    private var inputSession = 0
+    private val recipients: List<SignalService.Recipient> get() = SignalService.recipients()
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var status: TextView
     private lateinit var composeRow: LinearLayout
+    private lateinit var composeCard: LinearLayout
+    private lateinit var composeGap: LinearLayout
     private var composeToggle: FrameLayout? = null
-    private var shieldMark: ImageView? = null
     private lateinit var draftView: DraftTextView
     private var clearAction: TextView? = null
     private lateinit var profileChip: LinearLayout
@@ -159,6 +180,10 @@ class KryptosImeService : InputMethodService() {
     private lateinit var clipDot: View
     private var sendBadge: ImageView? = null
     private var voiceButton: View? = null
+    private var fileButton: View? = null
+    private var decryptButton: View? = null
+    private var encryptButton: View? = null
+    private var barFit = BarFit.ROOMY
     private var voiceTarget: FieldToken? = null
     private var voiceActive = false
     private var voiceSupported = false
@@ -172,7 +197,9 @@ class KryptosImeService : InputMethodService() {
     private val voiceModelAsked = mutableSetOf<String>()
     private lateinit var keyGrid: KeyGridView
     private lateinit var keyArea: FrameLayout
+    private var keyAreaInsets = Rect()
     private lateinit var suggestionBar: LinearLayout
+    private lateinit var barMiddle: FrameLayout
     private lateinit var pinyinBar: LinearLayout
     private lateinit var pinyinPreedit: TextView
     private lateinit var pinyinRow: LinearLayout
@@ -201,7 +228,6 @@ class KryptosImeService : InputMethodService() {
     private var altRow: LinearLayout? = null
     private var altItems: List<TextView> = emptyList()
     private var altChars: List<String> = emptyList()
-    private var altTyped: String? = null
     private var altPointer = -1
     private var altIndex = -1
     private var altLeft = 0f
@@ -312,6 +338,12 @@ class KryptosImeService : InputMethodService() {
             purgeHooked = true
             CachePurge.register { live?.let { service -> service.handler.post { service.dropSensitiveState() } } }
             CachePurge.registerDecrypted { live?.let { service -> service.handler.post { service.hideReveal() } } }
+            ScreenDecryptService.onPanelsChanged = { forget ->
+                live?.let { service -> service.handler.post { service.panelsChanged(forget) } }
+            }
+            ScreenDecryptService.onContactChosen = { profileId, fingerprint ->
+                live?.let { service -> service.handler.post { service.adoptContact(profileId, fingerprint) } }
+            }
         }
         warmSuggestions()
         if (AppSettingsStore.keyboardEmoji) EmojiData.prefetch()
@@ -334,10 +366,11 @@ class KryptosImeService : InputMethodService() {
         emojiAbc = null
         sendBadge = null
 
+        val columnEdge = dp(2f)
+        val columnVertical = dp(if (compactKeys) 2f else 8f)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val vertical = dp(if (compactKeys) 4f else 8f)
-            setPadding(dp(2f), vertical, dp(2f), vertical)
+            setPadding(columnEdge, columnVertical, columnEdge, columnVertical)
         }
 
         status = TextView(this).apply {
@@ -345,25 +378,47 @@ class KryptosImeService : InputMethodService() {
             textSize = 12.5f
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10f), 0, dp(10f), dp(6f))
-            maxLines = 3
             visibility = View.GONE
         }
         column.addView(status)
         column.addView(buildComposeRow())
         column.addView(buildCryptoBar())
-        column.addView(buildSuggestionBar())
-        column.addView(buildPinyinBar())
+        val suggestions = buildSuggestionBar()
+        val candidates = buildPinyinBar()
+        if (compactKeys) {
+            barMiddle.addView(suggestions, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER_VERTICAL))
+            barMiddle.addView(candidates, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER_VERTICAL))
+        } else {
+            column.addView(suggestions)
+            column.addView(candidates)
+        }
 
         keySize = AppSettingsStore.keyboardKeySize
+        keyDimensions = AppSettingsStore.keyboardKeyDimensions
+        splitKeys = wideKeyboard()
+        keyAreaInsets = Rect(columnEdge, dp(if (compactKeys) 4f else 6f), columnEdge, columnVertical)
         keyGrid = KeyGridView(this)
+        keyGrid.insets.set(keyAreaInsets)
         keyGrid.keys = buildKeys()
+        composeGap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            addView(View(this@KryptosImeService), LinearLayout.LayoutParams(0, MATCH, SplitKeys.HALF))
+            addView(View(this@KryptosImeService), LinearLayout.LayoutParams(0, MATCH, SplitKeys.HALF))
+        }
         keyArea = FrameLayout(this).apply {
             addView(keyGrid, FrameLayout.LayoutParams(MATCH, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(composeGap, insetParams())
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitComposeField() }
         }
         column.addView(
             keyArea,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, keyRowsHeight + dp(6f)),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                keyRowsHeight + dp(if (compactKeys) 2f else 6f) + keyAreaInsets.top + keyAreaInsets.bottom,
+            ).apply {
+                setMargins(-keyAreaInsets.left, -keyAreaInsets.top, -keyAreaInsets.right, -keyAreaInsets.bottom)
+            },
         )
         panelColumn = column
 
@@ -404,19 +459,66 @@ class KryptosImeService : InputMethodService() {
             setOnClickListener { onClick() }
         }
 
+    private fun insetParams(): FrameLayout.LayoutParams =
+        FrameLayout.LayoutParams(MATCH, FrameLayout.LayoutParams.MATCH_PARENT).apply {
+            setMargins(keyAreaInsets.left, keyAreaInsets.top, keyAreaInsets.right, keyAreaInsets.bottom)
+        }
+
     private fun applyFieldSize() {
         val size = AppSettingsStore.keyboardFieldSize
+        fieldSize = size
+        if (composeOn && splitKeys) return
         val height = dp(size.heightDp)
-        if (size != fieldSize || draftView.layoutParams.height != height) {
-            fieldSize = size
-            draftView.layoutParams = draftView.layoutParams.apply { this.height = height }
+        val params = draftView.layoutParams as LinearLayout.LayoutParams
+        if (params.height != height || params.weight != 0f) {
+            draftView.layoutParams = params.apply {
+                this.height = height
+                weight = 0f
+            }
         }
+    }
+
+    private fun wideKeyboard(): Boolean {
+        val config = Resources.getSystem().configuration
+        return config.smallestScreenWidthDp >= LARGE_SCREEN_DP && config.screenWidthDp >= LARGE_SCREEN_DP
+    }
+
+    private fun applyComposePlacement() {
+        if (!::composeCard.isInitialized || !::composeGap.isInitialized) return
+        val inGap = composeOn && splitKeys
+        val host: ViewGroup = if (inGap) composeGap else composeRow
+        if (composeCard.parent !== host) {
+            (composeCard.parent as? ViewGroup)?.removeView(composeCard)
+            if (inGap) {
+                host.addView(
+                    composeCard,
+                    1,
+                    LinearLayout.LayoutParams(0, MATCH, 1f - 2 * SplitKeys.HALF).apply {
+                        leftMargin = dp(GAP_CARD_INSET_DP)
+                        rightMargin = dp(GAP_CARD_INSET_DP)
+                        bottomMargin = dp(6f)
+                    },
+                )
+            } else {
+                host.addView(composeCard, LinearLayout.LayoutParams(MATCH, WRAP))
+            }
+        }
+        if (inGap) {
+            draftView.layoutParams = (draftView.layoutParams as LinearLayout.LayoutParams).apply {
+                height = 0
+                weight = 1f
+            }
+        } else {
+            applyFieldSize()
+        }
+        composeRow.visibility = if (composeOn && !inGap) View.VISIBLE else View.GONE
+        composeGap.visibility = if (inGap) View.VISIBLE else View.GONE
     }
 
     private fun fitComposeField() {
         if (!::panelColumn.isInitialized || !::keyArea.isInitialized) return
         if (composeRow.visibility != View.VISIBLE || panelColumn.height <= 0) return
-        val overflow = keyArea.bottom + panelColumn.paddingBottom - panelColumn.height
+        val overflow = keyArea.bottom - keyAreaInsets.bottom + panelColumn.paddingBottom - panelColumn.height
         if (overflow <= 0) return
         val height = (draftView.height - overflow).coerceAtLeast(dp(FIELD_MIN_DP))
         if (height >= draftView.height) return
@@ -459,7 +561,7 @@ class KryptosImeService : InputMethodService() {
             addView(clear)
         }
 
-        val card = LinearLayout(this).apply {
+        composeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(palette.fieldFill, 10f)
             setPadding(dp(5f), dp(if (compactKeys) 5f else 9f), dp(5f), dp(2f))
@@ -471,7 +573,7 @@ class KryptosImeService : InputMethodService() {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(dp(4f), 0, dp(4f), dp(if (compactKeys) 4f else 8f))
-            addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(composeCard, LinearLayout.LayoutParams(MATCH, WRAP))
         }
         return composeRow
     }
@@ -498,15 +600,8 @@ class KryptosImeService : InputMethodService() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4f), 0, dp(4f), dp(8f))
+            setPadding(dp(4f), 0, dp(4f), dp(if (compactKeys) 4f else 8f))
         }
-
-        val shield = ImageView(this).apply {
-            setImageResource(R.drawable.ic_kb_shield)
-            setColorFilter(palette.accent)
-        }
-        shieldMark = shield
-        styleShieldMark()
 
         profileChipText = chipLabel(13f, palette.accent)
         profileChip = LinearLayout(this).apply {
@@ -564,6 +659,16 @@ class KryptosImeService : InputMethodService() {
         micActiveBackground = micBackground(palette.accent)
         voiceStyled = null
 
+        val attach = barIconButton(
+            R.drawable.ic_kb_attach,
+            bg = palette.accentSoft,
+            tint = palette.accent,
+            iconDp = BAR_MIC_ICON_DP,
+            radiusDp = BAR_MIC_RADIUS_DP,
+        ) { haptic(); filesTapped() }
+        attach.contentDescription = getString(R.string.files_files)
+        fileButton = attach
+
         val decrypt = barIconButton(R.drawable.ic_kb_lock_open, bg = palette.accentSoft, tint = palette.accent) {
             haptic(); manualDecrypt()
         }
@@ -602,7 +707,6 @@ class KryptosImeService : InputMethodService() {
         )
         styleSendBadge()
 
-        bar.addView(shield, LinearLayout.LayoutParams(dp(18f), dp(18f)).apply { rightMargin = dp(8f) })
         val toggle = FrameLayout(this).apply {
             isClickable = true
             setOnClickListener { haptic(); toggleComposeMode() }
@@ -619,14 +723,24 @@ class KryptosImeService : InputMethodService() {
         bar.addView(toggle, LinearLayout.LayoutParams(dp(34f), dp(26f)).apply { rightMargin = dp(8f) })
         bar.addView(profileChip, LinearLayout.LayoutParams(WRAP, dp(CHIP_HEIGHT_DP)))
         bar.addView(contactChip, LinearLayout.LayoutParams(WRAP, dp(CHIP_HEIGHT_DP)).apply { leftMargin = dp(2f) })
-        bar.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
+        barMiddle = FrameLayout(this)
+        bar.addView(barMiddle, LinearLayout.LayoutParams(0, WRAP, 1f))
         bar.addView(
             mic,
             LinearLayout.LayoutParams(dp(BAR_MIC_DP), dp(BAR_MIC_HEIGHT_DP)).apply { rightMargin = dp(8f) },
         )
-        bar.addView(decrypt, LinearLayout.LayoutParams(dp(BAR_BUTTON_DP), dp(40f)).apply { rightMargin = dp(8f) })
-        bar.addView(encrypt, LinearLayout.LayoutParams(dp(BAR_BUTTON_DP), dp(40f)))
+        bar.addView(
+            attach,
+            LinearLayout.LayoutParams(dp(BAR_MIC_DP), dp(BAR_MIC_HEIGHT_DP)).apply { rightMargin = dp(8f) },
+        )
+        val buttonHeight = dp(if (compactKeys) BAR_BUTTON_COMPACT_DP else 40f)
+        bar.addView(decrypt, LinearLayout.LayoutParams(dp(BAR_BUTTON_DP), buttonHeight).apply { rightMargin = dp(8f) })
+        bar.addView(encrypt, LinearLayout.LayoutParams(dp(BAR_BUTTON_DP), buttonHeight))
+        decryptButton = decrypt
+        encryptButton = encrypt
+        barFit = BarFit.ROOMY
         styleVoiceButton()
+        styleFileButton()
         updateChips()
         return bar
     }
@@ -641,34 +755,55 @@ class KryptosImeService : InputMethodService() {
         includeFontPadding = false
     }
 
-    private fun applyChipBudget(profileName: String, contactName: String) {
-        if (!::profileChipText.isInitialized) return
+    private enum class BarFit { ROOMY, TIGHT }
+
+    private fun barFixedWidth(fit: BarFit): Int {
+        val tight = fit != BarFit.ROOMY
+        val gap = dp(if (tight) BAR_TIGHT_GAP_DP else 8f)
+        val small = dp(if (tight) BAR_TIGHT_SMALL_DP else BAR_MIC_DP) + gap
+        val button = dp(if (tight) BAR_TIGHT_BUTTON_DP else BAR_BUTTON_DP)
         var fixed = dp(6f) * 2 + dp(4f) * 2
-        if (AppSettingsStore.keyboardShield) fixed += dp(18f) + dp(8f)
         if (AppSettingsStore.keyboardComposeToggle) fixed += dp(34f) + dp(8f)
-        if (voiceButtonVisible()) fixed += dp(BAR_MIC_DP) + dp(8f)
-        fixed += dp(BAR_BUTTON_DP) + dp(8f) + dp(BAR_BUTTON_DP)
+        if (voiceButtonVisible()) fixed += small
+        if (fileButtonVisible()) fixed += small
+        fixed += button + gap + button
         fixed += dp(2f)
         fixed += dp(9f) * 2 + dp(13f) + dp(4f) + dp(9f) + dp(4f)
         fixed += dp(6f) * 2 + dp(9f) + dp(4f)
-        val available = (resources.displayMetrics.widthPixels - fixed).coerceAtLeast(dp(64f))
-        val wantProfile = profileChipText.paint.measureText(profileName).toInt() + 1
-        val wantContact = contactChipText.paint.measureText(contactName).toInt() + 1
-        val half = available / 2
-        val forProfile: Int
-        val forContact: Int
-        when {
-            wantProfile + wantContact <= available -> { forProfile = wantProfile; forContact = wantContact }
-            wantProfile <= half -> { forProfile = wantProfile; forContact = available - wantProfile }
-            wantContact <= half -> { forContact = wantContact; forProfile = available - wantContact }
-            else -> { forProfile = half; forContact = available - half }
-        }
-        profileChipText.maxWidth = forProfile
-        contactChipText.maxWidth = forContact
+        if (compactKeys) fixed += dp(BAR_SUGGESTIONS_DP)
+        return fixed
     }
 
-    private fun styleShieldMark() {
-        shieldMark?.visibility = if (AppSettingsStore.keyboardShield) View.VISIBLE else View.GONE
+    private fun applyBarFit(fit: BarFit) {
+        if (fit == barFit) return
+        barFit = fit
+        val tight = fit != BarFit.ROOMY
+        val gap = dp(if (tight) BAR_TIGHT_GAP_DP else 8f)
+        val small = dp(if (tight) BAR_TIGHT_SMALL_DP else BAR_MIC_DP)
+        val button = dp(if (tight) BAR_TIGHT_BUTTON_DP else BAR_BUTTON_DP)
+        for ((view, width) in listOf(voiceButton to small, fileButton to small, decryptButton to button, encryptButton to button)) {
+            val params = view?.layoutParams as? LinearLayout.LayoutParams ?: continue
+            params.width = width
+            if (view !== encryptButton) params.rightMargin = gap
+            view.layoutParams = params
+        }
+    }
+
+    private fun applyChipBudget(profileName: String, contactName: String) {
+        if (!::profileChipText.isInitialized) return
+        val width = resources.displayMetrics.widthPixels
+        val roomy = !fileButtonVisible() || width - barFixedWidth(BarFit.ROOMY) >= dp(BAR_CHIPS_ROOMY_DP)
+        val fit = if (roomy) BarFit.ROOMY else BarFit.TIGHT
+        applyBarFit(fit)
+        val least = if (roomy) BAR_CHIPS_MIN_DP else BAR_CHIPS_TIGHT_DP
+        val available = (width - barFixedWidth(fit)).coerceAtLeast(dp(least))
+        val wantProfile = profileChipText.paint.measureText(profileName).toInt() + 1
+        val wantContact = contactChipText.paint.measureText(contactName).toInt() + 1
+        val split = ChipBudget.split(available, wantProfile, wantContact, dp(PROFILE_TEXT_MIN_DP))
+        profileChipText.visibility = if (split.profileIconOnly) View.GONE else View.VISIBLE
+        profileChip.contentDescription = if (split.profileIconOnly) profileName else null
+        profileChipText.maxWidth = split.profile
+        contactChipText.maxWidth = split.contact
     }
 
     private fun applyNavigationBar() {
@@ -716,6 +851,13 @@ class KryptosImeService : InputMethodService() {
 
     private fun voiceButtonVisible(): Boolean = voiceOn && !passwordField
 
+    private fun fileButtonVisible(): Boolean = filesOn && !passwordField
+
+    private fun styleFileButton() {
+        filesOn = AppSettingsStore.keyboardFiles
+        fileButton?.visibility = if (fileButtonVisible()) View.VISIBLE else View.GONE
+    }
+
     private fun micBackground(bg: Int): StateListDrawable = StateListDrawable().apply {
         addState(
             intArrayOf(android.R.attr.state_pressed),
@@ -739,10 +881,11 @@ class KryptosImeService : InputMethodService() {
         composeOn = !composeOn
         if (!composeForced) AppSettingsStore.keyboardCompose = composeOn
         applyFieldSize()
-        composeRow.visibility = if (composeOn) View.VISIBLE else View.GONE
+        applyComposePlacement()
         styleComposeToggle()
         renderDraft()
         updateAutoShift()
+        refreshKeys()
         updateSuggestions()
     }
 
@@ -802,7 +945,7 @@ class KryptosImeService : InputMethodService() {
         return menuOverlay
     }
 
-    private fun showChipMenu(labels: List<String>, checked: Int, divider: Int = 0, onPick: (Int) -> Unit) {
+    private fun showChipMenu(labels: List<String>, checked: Int, divider: Int = 0, grouped: Int = 0, onPick: (Int) -> Unit) {
         if (!::menuOverlay.isInitialized || labels.isEmpty()) return
         keyGrid.cancelTouches()
         hideKeyPopup()
@@ -821,6 +964,10 @@ class KryptosImeService : InputMethodService() {
                     text = if (i == checked) "✓  $label" else "     $label"
                     textSize = 15f
                     setTextColor(if (i == checked) palette.accent else palette.text)
+                    if (i < grouped) groupIcon(if (i == checked) palette.accent else palette.text)?.let {
+                        setCompoundDrawablesRelative(null, null, it, null)
+                        compoundDrawablePadding = dp(8f)
+                    }
                     setPadding(dp(16f), dp(12f), dp(20f), dp(12f))
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -845,7 +992,12 @@ class KryptosImeService : InputMethodService() {
     private fun refuseWhileLocked(): Boolean {
         if (!cryptoLocked()) return false
         updateChips()
-        flash(getString(R.string.kb_locked), error = true)
+        crypto.execute {
+            val keysLocked = SecureStore.keysLocked()
+            handler.post {
+                flash(getString(if (keysLocked) R.string.storage_unavailable else R.string.kb_locked), error = true)
+            }
+        }
         return true
     }
 
@@ -869,17 +1021,61 @@ class KryptosImeService : InputMethodService() {
 
     private fun showContactMenu() {
         if (refuseWhileLocked()) return
-        val list = contacts
+        val list = recipients
         if (list.isEmpty()) { flash(getString(R.string.kb_no_contacts), error = true); return }
-        val current = currentContact()
-        showChipMenu(list.map { it.displayName }, list.indexOfFirst { it.fingerprint == current?.fingerprint }) { index ->
-            val c = list.getOrNull(index) ?: return@showChipMenu
-            val profileId = SignalService.currentID.value
-            selectedFingerprint = c.fingerprint
-            selectedProfileId = profileId
-            crypto.execute { runCatching { AppSettingsStore.setKeyboardContact(profileId, c.fingerprint) } }
-            updateChips()
+        val current = currentRecipient()
+        val groups = list.count { it.group }
+        showChipMenu(list.map { it.name }, list.indexOfFirst { it.chat == current?.chat }, divider = groups, grouped = groups) { index ->
+            val chosen = list.getOrNull(index) ?: return@showChipMenu
+            selectContact(chosen.chat)
         }
+    }
+
+    private fun groupIcon(tint: Int): android.graphics.drawable.Drawable? =
+        androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_group)?.mutate()?.apply {
+            setTint(tint)
+            setBounds(0, 0, dp(15f), dp(15f))
+        }
+
+    private fun filesTapped() {
+        if (voiceActive) return
+        if (refuseWhileLocked()) return
+        val contact = currentRecipient() ?: run { flash(getString(R.string.kb_no_contacts), error = true); return }
+        val profile = SignalService.currentID.value
+        val host = currentInputEditorInfo?.packageName
+        showChipMenu(listOf(getString(R.string.files_gallery), getString(R.string.files_files)), -1) { index ->
+            val intent = FileSendActivity.intent(this, index == 0, profile, contact.chat, host)
+            runCatching { startActivity(intent) }
+        }
+    }
+
+    private fun selectContact(fingerprint: String) {
+        val profileId = SignalService.currentID.value
+        selectedFingerprint = fingerprint
+        selectedProfileId = profileId
+        crypto.execute { runCatching { AppSettingsStore.setKeyboardContact(profileId, fingerprint) } }
+        updateChips()
+    }
+
+    private fun adoptContact(profileId: String, fingerprint: String) {
+        if (selectedProfileId != profileId || selectedFingerprint == fingerprint) return
+        selectedFingerprint = fingerprint
+        updateChips()
+    }
+
+    private fun panelsChanged(forget: Boolean) {
+        if (forget) autoContact.reset() else if (windowVisible) applyAutoContact()
+    }
+
+    private fun applyAutoContact() {
+        if (!AppSettingsStore.screenDecryptAutoContact || cryptoLocked()) return
+        val host = currentInputEditorInfo?.packageName ?: return
+        val ic = currentInputConnection ?: return
+        val known = recipients
+        val targets = ScreenDecryptService.panelTargets(host)
+            .filterTo(HashSet()) { target -> known.any { it.chat == target } }
+        val seen = autoContact.next(targets) { if (composeOn) draft.isNotEmpty() else !fieldIsEmpty(ic) } ?: return
+        if (seen != selectedFingerprint) selectContact(seen)
     }
 
     private fun updateChips() {
@@ -888,8 +1084,14 @@ class KryptosImeService : InputMethodService() {
         val currentID = SignalService.currentID.value
         val profile = SignalService.profiles.value.firstOrNull { it.id == currentID }
         val profileName = if (locked) "Kryptos" else profile?.name ?: "Kryptos"
-        val contactName = if (locked) "" else currentContact()?.displayName ?: getString(R.string.kb_select_contact)
+        val recipient = if (locked) null else currentRecipient()
+        val contactName = if (locked) "" else recipient?.name ?: getString(R.string.kb_select_contact)
         contactChip.visibility = if (locked) View.GONE else View.VISIBLE
+        fileButton?.visibility = if (fileButtonVisible()) View.VISIBLE else View.GONE
+        contactChipText.setCompoundDrawablesRelative(
+            if (recipient?.group == true) groupIcon(palette.text) else null, null, null, null,
+        )
+        contactChipText.compoundDrawablePadding = dp(4f)
         applyChipBudget(profileName, contactName)
         profileChipText.text = profileName
         contactChipText.text = contactName
@@ -907,7 +1109,7 @@ class KryptosImeService : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding(dp(2f), 0, dp(2f), dp(6f))
+            setPadding(dp(2f), 0, dp(2f), dp(if (compactKeys) 0f else 6f))
         }
         for (i in 0 until 3) {
             if (i > 0) {
@@ -965,7 +1167,7 @@ class KryptosImeService : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding(dp(2f), 0, dp(2f), dp(6f))
+            setPadding(dp(2f), 0, dp(2f), dp(if (compactKeys) 0f else 6f))
             addView(pinyinPreedit, LinearLayout.LayoutParams(WRAP, dp(30f)))
             addView(scroll, LinearLayout.LayoutParams(0, dp(30f), 1f))
         }
@@ -1009,6 +1211,7 @@ class KryptosImeService : InputMethodService() {
     }
 
     private fun commitCandidate(candidate: PinyinCandidate) {
+        noteHostEdit()
         settleVoice()
         if (composeOn) insertDraft(candidate.text)
         else currentInputConnection?.commitText(candidate.text, 1)
@@ -1050,7 +1253,9 @@ class KryptosImeService : InputMethodService() {
         val show = suggestionsOn && typingAidsAllowed && !emojiOpen
         suggestionBar.visibility = if (show) View.VISIBLE else View.GONE
         if (!show) { cancelSuggestions(); return }
-        val (prefix, previous) = wordContext()
+        val before = textBeforeCaret(64)
+        if (afterCommittedCipher(before)) { cancelSuggestions(); return }
+        val (prefix, previous) = wordContext(before)
         val stamp = listOf(prefix, previous, langCode, autocorrectOn, autoCapsOn)
         if (stamp == suggestionsStamp) return
         suggestionsStamp = stamp
@@ -1114,8 +1319,11 @@ class KryptosImeService : InputMethodService() {
 
     private fun isWordChar(c: Char) = c.isLetter() || c == '\'' || c == '’' || c == '-'
 
-    private fun wordContext(): Pair<String, String?> {
-        val before = textBeforeCaret(64)
+    private fun afterCommittedCipher(before: String): Boolean =
+        committedCipherTail?.let { before.endsWith(it) } == true
+
+    private fun wordContext(before: String = textBeforeCaret(64)): Pair<String, String?> {
+        if (afterCommittedCipher(before)) return "" to null
         var i = before.length
         while (i > 0 && isWordChar(before[i - 1])) i--
         val prefix = before.substring(i)
@@ -1132,6 +1340,7 @@ class KryptosImeService : InputMethodService() {
     }
 
     private fun applySuggestion(word: String) {
+        noteHostEdit()
         settleVoice()
         lastAutoFix = null
         val (prefix, previous) = wordContext()
@@ -1228,20 +1437,6 @@ class KryptosImeService : InputMethodService() {
         }
     }
 
-    private fun computeReturnAction(info: EditorInfo?): Int? {
-        val ei = info ?: return null
-        if (ei.inputType == 0) return null
-        if (ei.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0) return null
-        val isText = ei.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT
-        if (isText && ei.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0) return null
-        return when (val action = ei.imeOptions and EditorInfo.IME_MASK_ACTION) {
-            EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_SEND,
-            EditorInfo.IME_ACTION_NEXT, EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_PREVIOUS,
-            -> action
-            else -> null
-        }
-    }
-
     private fun buildRevealOverlay(): FrameLayout {
         revealTitle = TextView(this).apply {
             textSize = 13f
@@ -1311,9 +1506,9 @@ class KryptosImeService : InputMethodService() {
     }
 
     private val compactKeys: Boolean get() = resources.configuration.screenHeightDp < 500
-    private val keyHeightDp: Float get() = if (compactKeys) 37f else 48.5f
-    private val keyGapDp: Float get() = if (compactKeys) 6f else 10.5f
-    private val keyRowsHeight: Int get() = dp(4 * keyHeightDp + 3 * keyGapDp)
+    private val keyHeightDp: Float get() = KeyMetrics.keyHeightDp(keyDimensions, compactKeys)
+    private val keyGapDp: Float get() = KeyMetrics.rowGapDp(keyDimensions, compactKeys)
+    private val keyRowsHeight: Int get() = dp(KeyMetrics.rowsHeightDp(keyDimensions, compactKeys))
 
     private fun showReveal(revealed: Revealed) {
         val who = if (revealed.mine) getString(R.string.screen_you_to, revealed.name) else revealed.name
@@ -1325,14 +1520,25 @@ class KryptosImeService : InputMethodService() {
         revealOverlay.visibility = View.VISIBLE
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        resourcesLanguage = null
+        localizeResources()
+        super.onConfigurationChanged(newConfig)
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        if (localizeResources() || AppSettingsStore.keyboardKeyDimensions != keyDimensions) {
+            setInputView(onCreateInputView())
+        }
         crypto.execute {
             runCatching { SignalService.ensureInitialized() }
             runCatching { SignalService.purgeExpiredMessages() }
             handler.post { restoreContactSelection(); updateChips() }
         }
         restoreContactSelection()
+        if (!restarting) autoContact.startSession()
+        applyAutoContact()
         com.kryptos.android.security.ClipboardGuard.flushPending(this)
         secureKb = AppSettingsStore.secureKeyboard
         window?.window?.let { w ->
@@ -1376,21 +1582,22 @@ class KryptosImeService : InputMethodService() {
             ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         noSuggestionsField =
             ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
-        returnAction = computeReturnAction(info)
+        returnAction = info?.let { ReturnAction.of(it.inputType, it.imeOptions) }
         holdDraftWhileLocked()
         beginTypingSessionForField()
         warmSuggestions()
+        TouchCalibration.prefetch()
 
         status.text = ""
         status.visibility = View.GONE
         hideReveal()
-        composeRow.visibility = if (composeOn) View.VISIBLE else View.GONE
         applyFieldSize()
+        applyComposePlacement()
         applyNavigationBar()
-        styleShieldMark()
         styleComposeToggle()
         styleSendBadge()
         styleVoiceButton()
+        styleFileButton()
         renderDraft()
         hideChipMenu()
         closeEmojiPanel()
@@ -1417,12 +1624,30 @@ class KryptosImeService : InputMethodService() {
         if (autoDecrypt) autoDecryptClipboard()
     }
 
+    private var windowVisible = false
+
     override fun onWindowShown() {
         super.onWindowShown()
+        windowVisible = true
+        ScreenDecryptService.keyboardChanged()
         updateChips()
         watchCryptoSession()
         updateSuggestions()
     }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        windowVisible = false
+        ScreenDecryptService.keyboardChanged()
+    }
+
+    override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        ScreenDecryptService.keyboardChanged()
+    }
+
+    override fun onEvaluateFullscreenMode(): Boolean =
+        Resources.getSystem().configuration.smallestScreenWidthDp < LARGE_SCREEN_DP && super.onEvaluateFullscreenMode()
 
     private val sessionWatch = Runnable { cryptoSessionChanged() }
 
@@ -1441,9 +1666,16 @@ class KryptosImeService : InputMethodService() {
         watchCryptoSession()
     }
 
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        if (!restarting) inputSession++
+        KeyboardField.started(attribute?.packageName, attribute?.inputType ?: 0)
+    }
+
     override fun onFinishInput() {
         cancelVoice()
         cancelAssistedSend()
+        KeyboardField.finished()
         super.onFinishInput()
     }
 
@@ -1480,6 +1712,7 @@ class KryptosImeService : InputMethodService() {
         voice?.release()
         hideKeyPopup()
         keyGrid.cancelTouches()
+        TouchCalibration.save()
         SuggestionEngine.persistAsync()
         crypto.execute { runCatching { PinyinEngine.persist() } }
     }
@@ -1518,6 +1751,8 @@ class KryptosImeService : InputMethodService() {
         handler.removeCallbacksAndMessages(null)
         hideKeyPopup()
         if (live === this) live = null
+        windowVisible = false
+        ScreenDecryptService.keyboardChanged()
         super.onDestroy()
         crypto.shutdown()
         suggest.shutdown()
@@ -1539,6 +1774,7 @@ class KryptosImeService : InputMethodService() {
         lastAutoFix = null
         selectedFingerprint = null
         selectedProfileId = null
+        autoContact.reset()
         cancelSuggestions()
         hideChipMenu()
         hideReveal()
@@ -1557,18 +1793,23 @@ class KryptosImeService : InputMethodService() {
         selectedProfileId = pid
         selectedFingerprint = null
         crypto.execute {
-            val saved = runCatching { AppSettingsStore.keyboardContact(pid) }.getOrNull()
+            val saved = runCatching { AppSettingsStore.storedKeyboardContact(pid) }
             handler.post {
-                if (selectedProfileId == pid && selectedFingerprint == null) {
-                    selectedFingerprint = saved
-                    updateChips()
+                if (selectedProfileId != pid || selectedFingerprint != null) return@post
+                if (saved.isFailure) {
+                    selectedProfileId = null
+                    return@post
                 }
+                selectedFingerprint = saved.getOrNull()
+                updateChips()
             }
         }
     }
 
-    private fun currentContact(): Contact? =
-        contacts.firstOrNull { it.fingerprint == selectedFingerprint } ?: contacts.firstOrNull()
+    private fun currentRecipient(): SignalService.Recipient? {
+        val list = recipients
+        return list.firstOrNull { it.chat == selectedFingerprint } ?: list.firstOrNull { !it.group } ?: list.firstOrNull()
+    }
 
     private class FieldRead(val text: String, val complete: Boolean)
 
@@ -1594,7 +1835,7 @@ class KryptosImeService : InputMethodService() {
         return (before?.length ?: 0) == 0 && (after?.length ?: 0) == 0
     }
 
-    private fun clearField(ic: InputConnection): Boolean {
+    private fun clearField(ic: InputConnection) {
         if (ic.getSelectedText(0)?.isNotEmpty() == true) ic.commitText("", 1)
         var rounds = 0
         while (rounds < FIELD_CLEAR_ROUNDS) {
@@ -1613,7 +1854,6 @@ class KryptosImeService : InputMethodService() {
             val length = ic.getExtractedText(ExtractedTextRequest(), 0)?.text?.length ?: 0
             if (length > 0) ic.deleteSurroundingText(length, length)
         }
-        return fieldIsEmpty(ic)
     }
 
     private fun harvestHostField(): String? {
@@ -1622,9 +1862,46 @@ class KryptosImeService : InputMethodService() {
         if (read.text.isBlank()) return read.text
         if (!read.complete) return null
         ic.beginBatchEdit()
-        val cleared = clearField(ic)
+        clearField(ic)
         ic.endBatchEdit()
-        return if (cleared) read.text else null
+        return read.text
+    }
+
+    private fun awaitFieldCleared(
+        original: String,
+        target: FieldToken?,
+        session: Int,
+        startedAt: Long,
+        onCleared: () -> Unit,
+    ) {
+        val ic = currentInputConnection
+        val outcome = FieldClear.outcome(
+            sameField = ic != null && sameInput(target, session),
+            empty = ic != null && fieldIsEmpty(ic),
+            waitedMs = SystemClock.uptimeMillis() - startedAt,
+            original = original,
+            current = { readField().text },
+        )
+        when (outcome) {
+            FieldClear.Outcome.CLEARED -> onCleared()
+            FieldClear.Outcome.PENDING -> handler.postDelayed(
+                { awaitFieldCleared(original, target, session, startedAt, onCleared) },
+                FieldClear.POLL_MS,
+            )
+            FieldClear.Outcome.FIELD_CHANGED -> {
+                encryptInFlight = false
+                keepInDraft(original)
+            }
+            FieldClear.Outcome.REFUSED -> {
+                encryptInFlight = false
+                flash(getString(R.string.kb_field_locked), error = true)
+            }
+            FieldClear.Outcome.PARTIAL -> {
+                encryptInFlight = false
+                keepInDraft(original)
+                flash(getString(R.string.kb_field_locked), error = true)
+            }
+        }
     }
 
     private fun cryptoLocked(): Boolean =
@@ -1637,13 +1914,15 @@ class KryptosImeService : InputMethodService() {
 
     private fun sameField(token: FieldToken?): Boolean = token != null && token == fieldToken()
 
+    private fun sameInput(token: FieldToken?, session: Int): Boolean = session == inputSession && sameField(token)
+
     private fun keepInDraft(text: String) {
         draft = text
         caret = text.length
         if (!composeOn) {
             composeOn = true
             applyFieldSize()
-            if (::composeRow.isInitialized) composeRow.visibility = View.VISIBLE
+            applyComposePlacement()
             styleComposeToggle()
         }
         renderDraft()
@@ -1652,8 +1931,15 @@ class KryptosImeService : InputMethodService() {
         updateSuggestions()
     }
 
+    private fun noteHostEdit() {
+        if (composeOn) return
+        hostEdited = true
+        cancelAssistedSend()
+    }
+
     private fun cryptoFailureMessage(e: Throwable): String = when (e) {
         is com.kryptos.android.signal.NoSessionForContactException -> getString(R.string.session_lost)
+        is com.kryptos.android.signal.GroupMemberException -> getString(R.string.group_not_member)
         is com.kryptos.android.signal.StorageUnavailableException -> getString(R.string.storage_unavailable)
         else -> getString(R.string.encrypt_failed)
     }
@@ -1662,7 +1948,7 @@ class KryptosImeService : InputMethodService() {
         if (voiceActive) return
         if (refuseWhileLocked()) return
         if (passwordField) { flash(getString(R.string.kb_password_field), error = true); return }
-        val contact = currentContact() ?: run { flash(getString(R.string.kb_no_contacts), error = true); return }
+        val contact = currentRecipient() ?: run { flash(getString(R.string.kb_no_contacts), error = true); return }
         if (encryptInFlight) return
         val intoDraft = composeOn
         val plain: String
@@ -1676,11 +1962,31 @@ class KryptosImeService : InputMethodService() {
             plain = harvested
         }
         val target = fieldToken()
+        val session = inputSession
         val stegoWanted = AppSettingsStore.resolvedStegoLanguage() != null
         encryptInFlight = true
+        hostEdited = false
+        if (intoDraft) {
+            encryptAndPlace(plain, contact, target, session, intoDraft, stegoWanted)
+        } else {
+            awaitFieldCleared(plain, target, session, SystemClock.uptimeMillis()) {
+                encryptAndPlace(plain, contact, target, session, intoDraft, stegoWanted)
+            }
+        }
+    }
+
+    private fun encryptAndPlace(
+        plain: String,
+        contact: SignalService.Recipient,
+        target: FieldToken?,
+        session: Int,
+        intoDraft: Boolean,
+        stegoWanted: Boolean,
+    ) {
         crypto.execute {
-            val outcome = runCatching { SignalService.encrypt(plain, contact) }
+            val outcome = runCatching { SignalService.encryptTo(plain, contact.chat) }
             val plainToken = stegoWanted && outcome.getOrNull()?.hidden == false
+            val keysLocked = outcome.isFailure && SecureStore.keysLocked()
             handler.post {
                 encryptInFlight = false
                 outcome.onSuccess { sealed ->
@@ -1693,8 +1999,10 @@ class KryptosImeService : InputMethodService() {
                         caret = 0
                         renderDraft()
                     }
-                    if (sameField(target)) {
-                        currentInputConnection?.commitText(armored, 1)
+                    val ic = currentInputConnection
+                    if (ic != null && sameInput(target, session) && (intoDraft || (!hostEdited && fieldIsEmpty(ic)))) {
+                        ic.commitText(armored, 1)
+                        committedCipherTail = armored.takeLast(CIPHER_TAIL_CHARS)
                         sendEncrypted(armored)
                         flash(
                             getString(if (plainToken) R.string.kb_stego_unavailable else R.string.kb_encrypted),
@@ -1706,10 +2014,10 @@ class KryptosImeService : InputMethodService() {
                     }
                 }.onFailure { e ->
                     if (!intoDraft) {
-                        if (sameField(target)) currentInputConnection?.commitText(plain, 1)
+                        if (sameInput(target, session)) currentInputConnection?.commitText(plain, 1)
                         else keepInDraft(plain)
                     }
-                    flash(cryptoFailureMessage(e), error = true)
+                    flash(if (keysLocked) getString(R.string.storage_unavailable) else cryptoFailureMessage(e), error = true)
                 }
             }
         }
@@ -1788,21 +2096,21 @@ class KryptosImeService : InputMethodService() {
         }
         crypto.execute {
             for (candidate in wanted) {
-                runCatching { SignalService.cachedDecryptHit(candidate) }.getOrNull()?.let { hit ->
-                    val revealed = Revealed(hit.contact.displayName, hit.text, hit.mine)
-                    DecryptCache.put(candidate, revealed)
-                    handler.post { showReveal(revealed) }
-                    return@execute
+                when (val opened = runCatching { SignalService.open(candidate) }.getOrNull() ?: continue) {
+                    is SignalService.Opened.Text -> {
+                        val revealed = Revealed(opened.title, opened.text, opened.mine)
+                        DecryptCache.put(candidate, revealed)
+                        handler.post { showReveal(revealed) }
+                    }
+                    is SignalService.Opened.Event -> handler.post { flash(getString(R.string.group_updated), error = false) }
                 }
-                for (contact in contacts) {
-                    val plain = runCatching { SignalService.decrypt(candidate, contact) }.getOrNull() ?: continue
-                    val revealed = Revealed(contact.displayName, plain, mine = false)
-                    DecryptCache.put(candidate, revealed)
-                    handler.post { showReveal(revealed) }
-                    return@execute
-                }
+                return@execute
             }
-            if (onMiss != null) handler.post(onMiss)
+            if (onMiss == null) return@execute
+            val keysLocked = SecureStore.keysLocked()
+            handler.post {
+                if (keysLocked) flash(getString(R.string.storage_unavailable), error = true) else onMiss()
+            }
         }
     }
 
@@ -1830,14 +2138,11 @@ class KryptosImeService : InputMethodService() {
         val clip = clipboardText(this)
         if (clip.isBlank()) return
         crypto.execute {
-            val stegoSized = clip.length in 40..64_000
-            if (!WireFormat.isToken(clip) &&
-                !(stegoSized && (TextStego.looksLikeStego(clip) || SmartTextStego.looksLikeStego(clip) ||
-                    LetterStego.looksLikeStego(clip)))
-            ) return@execute
+            if (!SignalWire.mightHoldMessage(clip)) return@execute
             if (OwnCipherMarker.matches(clip)) return@execute
             val key = DecryptCacheKey.of(clip)
             if (!freshCopy && key == AppSettingsStore.keyboardHandledClip) return@execute
+            if (SecureStore.keysLocked()) return@execute
             handler.post {
                 if (revealOverlay.visibility != View.VISIBLE && !cryptoLocked()) {
                     AppSettingsStore.keyboardHandledClip = key
@@ -1857,7 +2162,13 @@ class KryptosImeService : InputMethodService() {
         val gen = ++statusGen
         handler.postDelayed({
             if (gen == statusGen && ::status.isInitialized) status.visibility = View.GONE
-        }, 3000)
+        }, flashMillis(message))
+    }
+
+    private fun flashMillis(message: String): Long {
+        var units = 0L
+        message.codePoints().forEach { units += if (Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN) 3 else 1 }
+        return maxOf(3_000L, units * 55L)
     }
 
     private enum class KeyIcon { SHIFT, SHIFT_FILL, CAPS, BACKSPACE, RETURN, SEARCH, SEND, GO, DONE, NEXT, PREV, EMOJI, GLOBE }
@@ -1875,6 +2186,7 @@ class KryptosImeService : InputMethodService() {
         langCode == "ru" -> listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
         langCode == "de" -> listOf("qwertzuiopü", "asdfghjklöä", "yxcvbnmß")
         langCode == "fa" -> listOf("ضصثقفغعهخحجچ", "شسیبلاتنمکگ", "ظطژزرذدپوآ")
+        langCode == "es" -> listOf("qwertyuiop", "asdfghjklñ", "zxcvbnm")
         else -> listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
     }
 
@@ -1883,7 +2195,8 @@ class KryptosImeService : InputMethodService() {
         val out = mutableListOf<List<Key>>()
         rowStrings.forEachIndexed { i, row ->
             val line = mutableListOf<Key>()
-            val sidePad = if (i == 1) (rowStrings[0].length - row.length) / 2f else 0f
+            val sidePad = if (i == 1 && !splitKeys) (rowStrings[0].length - row.length) / 2f else 0f
+            val leftChars = (row.length + 1) / 2
             if (sidePad > 0) line.add(Key("pad", "", sidePad))
             if (i == 2) {
                 if (symbols) {
@@ -1899,7 +2212,8 @@ class KryptosImeService : InputMethodService() {
                     line.add(Key("shift", "", 1.4f, icon))
                 }
             }
-            row.forEach { ch ->
+            row.forEachIndexed { j, ch ->
+                if (splitKeys && j == leftChars) line.add(Key("gap", "", 0f))
                 val label =
                     if (shiftState > 0 && !symbols && !isPersian) ch.uppercaseChar().toString() else ch.toString()
                 line.add(Key("char", label, 1f))
@@ -1908,7 +2222,7 @@ class KryptosImeService : InputMethodService() {
             if (sidePad > 0) line.add(Key("pad", "", sidePad))
             out.add(line)
         }
-        val returnIcon = when (returnAction) {
+        val returnIcon = when (if (composeOn) null else returnAction) {
             EditorInfo.IME_ACTION_SEARCH -> KeyIcon.SEARCH
             EditorInfo.IME_ACTION_SEND -> KeyIcon.SEND
             EditorInfo.IME_ACTION_GO -> KeyIcon.GO
@@ -1927,7 +2241,13 @@ class KryptosImeService : InputMethodService() {
                 if (!switchKey) spaceWeight += 0.85f
                 if (!emojiOn) spaceWeight += 0.85f
                 if (!punctOn) spaceWeight += 0.85f
-                add(Key("space", languageName(langCode), spaceWeight))
+                if (splitKeys) {
+                    add(Key("space", languageName(langCode), spaceWeight / 2))
+                    add(Key("gap", "", 0f))
+                    add(Key("space", "", spaceWeight / 2))
+                } else {
+                    add(Key("space", languageName(langCode), spaceWeight))
+                }
                 if (punctOn) add(Key("punct", if (isChinese) "\u3002" else ".", 0.85f))
                 add(Key("ret", "", 1.25f, returnIcon))
             }
@@ -1940,8 +2260,8 @@ class KryptosImeService : InputMethodService() {
     private fun refreshKeys() {
         if (!::keyGrid.isInitialized) return
         val stamp = listOf(
-            shiftState, langCode, symbols, symPage, returnAction, emojiOn, punctOn, enabledLangs,
-            otherKeyboards.isNotEmpty(),
+            shiftState, langCode, symbols, symPage, returnAction, composeOn, emojiOn, punctOn, enabledLangs,
+            otherKeyboards.isNotEmpty(), splitKeys,
         )
         if (stamp == keysStamp) return
         keysStamp = stamp
@@ -1954,6 +2274,7 @@ class KryptosImeService : InputMethodService() {
         else currentInputConnection?.getTextBeforeCursor(n, 0)?.toString() ?: ""
 
     private fun typeChar(s: String) {
+        noteHostEdit()
         if (isChinese) {
             val c = s.singleOrNull()
             if (c != null && c in 'a'..'z' || c != null && c in 'A'..'Z') {
@@ -1989,6 +2310,7 @@ class KryptosImeService : InputMethodService() {
     }
 
     private fun backspace() {
+        noteHostEdit()
         if (isChinese && pinyin.isNotEmpty()) {
             pinyin = pinyin.dropLast(1)
             refreshCandidates()
@@ -2057,6 +2379,7 @@ class KryptosImeService : InputMethodService() {
     }
 
     private fun spaceTapped() {
+        noteHostEdit()
         if (isChinese) {
             val best = candidates.firstOrNull()
             if (best != null) {
@@ -2112,6 +2435,7 @@ class KryptosImeService : InputMethodService() {
     }
 
     private fun returnTapped() {
+        noteHostEdit()
         if (isChinese && pinyin.isNotEmpty()) {
             val raw = pinyin
             clearPinyin()
@@ -2172,6 +2496,7 @@ class KryptosImeService : InputMethodService() {
         "zh" -> "中文"
         "fa" -> "فارسی"
         "pt" -> "Português"
+        "es" -> "Español"
         else -> "English"
     }
 
@@ -2250,11 +2575,15 @@ class KryptosImeService : InputMethodService() {
         val ei = currentInputEditorInfo ?: return false
         if (ei.inputType == 0) return false
         val ic = currentInputConnection ?: return false
-        return ic.getCursorCapsMode(ei.inputType) != 0
+        if (ic.getCursorCapsMode(ei.inputType) != 0) return true
+        if (langCode != "es") return false
+        val before = InvertedMarks.stripTrailing(textBeforeCaret(64)) ?: return false
+        return TextUtils.getCapsMode(before, before.length, ei.inputType) != 0
     }
 
     private fun draftWantsCaps(): Boolean {
-        val before = draft.substring(0, caret.coerceIn(0, draft.length))
+        val typed = draft.substring(0, caret.coerceIn(0, draft.length))
+        val before = InvertedMarks.stripTrailing(typed) ?: typed
         if (before.isEmpty()) return true
         if (before.last() == '\n') return true
         val t = before.trimEnd(' ')
@@ -2470,66 +2799,59 @@ class KryptosImeService : InputMethodService() {
     }
 
     private val vibrator: android.os.Vibrator? by lazy {
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
+        val v = if (android.os.Build.VERSION.SDK_INT >= 31) {
             (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager)?.defaultVibrator
         } else {
             @Suppress("DEPRECATION")
             getSystemService(VIBRATOR_SERVICE) as? android.os.Vibrator
         }
+        v?.takeIf { it.hasVibrator() }
     }
 
-    private fun composedHaptic(v: android.os.Vibrator): Boolean {
-        val primitive = if (vibration == AppSettingsStore.Vibration.LIGHT) {
-            android.os.VibrationEffect.Composition.PRIMITIVE_TICK
-        } else {
-            android.os.VibrationEffect.Composition.PRIMITIVE_CLICK
-        }
-        if (!v.areAllPrimitivesSupported(primitive)) return false
-        v.vibrate(
-            android.os.VibrationEffect.startComposition()
-                .addPrimitive(primitive, vibration.scale)
-                .compose()
+    private val keyEffects: Map<AppSettingsStore.Vibration, android.os.VibrationEffect?> by lazy {
+        val v = vibrator
+        val playback = KeyHaptics.playback(
+            sdk = android.os.Build.VERSION.SDK_INT,
+            primitives = android.os.Build.VERSION.SDK_INT >= 31 && v != null && v.areAllPrimitivesSupported(
+                android.os.VibrationEffect.Composition.PRIMITIVE_TICK,
+                android.os.VibrationEffect.Composition.PRIMITIVE_CLICK,
+            ),
+            tunedEffects = android.os.Build.VERSION.SDK_INT >= 30 && v != null && v.areAllEffectsSupported(
+                android.os.VibrationEffect.EFFECT_TICK,
+                android.os.VibrationEffect.EFFECT_CLICK,
+                android.os.VibrationEffect.EFFECT_HEAVY_CLICK,
+            ) == android.os.Vibrator.VIBRATION_EFFECT_SUPPORT_YES,
+            amplitude = v?.hasAmplitudeControl() == true,
         )
-        return true
+        AppSettingsStore.Vibration.entries.associateWith { keyEffect(playback, it) }
     }
 
-    private fun predefinedHaptic(v: android.os.Vibrator) {
-        val effect = when (vibration) {
-            AppSettingsStore.Vibration.LIGHT -> android.os.VibrationEffect.EFFECT_TICK
-            AppSettingsStore.Vibration.MEDIUM -> android.os.VibrationEffect.EFFECT_CLICK
-            AppSettingsStore.Vibration.STRONG -> android.os.VibrationEffect.EFFECT_HEAVY_CLICK
+    private fun keyEffect(
+        playback: KeyHaptics.Playback,
+        level: AppSettingsStore.Vibration,
+    ): android.os.VibrationEffect? = when {
+        playback == KeyHaptics.Playback.PRIMITIVE && android.os.Build.VERSION.SDK_INT >= 31 -> {
+            val primitive = KeyHaptics.primitive(level)
+            android.os.VibrationEffect.startComposition().addPrimitive(primitive.id, primitive.scale).compose()
         }
-        v.vibrate(android.os.VibrationEffect.createPredefined(effect))
+        playback == KeyHaptics.Playback.EFFECT && android.os.Build.VERSION.SDK_INT >= 29 ->
+            android.os.VibrationEffect.createPredefined(KeyHaptics.effect(level))
+        playback == KeyHaptics.Playback.PULSE -> {
+            val pulse = KeyHaptics.pulse(level)
+            android.os.VibrationEffect.createOneShot(pulse.millis, pulse.amplitude)
+        }
+        else -> null
     }
 
     private fun haptic() {
         if (!haptics) return
-        val v = vibrator
-        if (v != null && v.hasVibrator()) {
-            val ok = runCatching {
-                when {
-                    android.os.Build.VERSION.SDK_INT >= 30 && composedHaptic(v) -> true
-                    v.hasAmplitudeControl() -> {
-                        v.vibrate(
-                            android.os.VibrationEffect.createOneShot(vibration.durationMs, vibration.amplitude)
-                        )
-                        true
-                    }
-                    android.os.Build.VERSION.SDK_INT >= 29 -> {
-                        predefinedHaptic(v)
-                        true
-                    }
-                    else -> false
-                }
-            }.getOrDefault(false)
-            if (ok) return
+        val v = vibrator ?: return
+        val effect = keyEffects[vibration]
+        if (effect != null) {
+            runCatching { v.vibrate(effect) }
+        } else {
+            window?.window?.decorView?.performHapticFeedback(KeyHaptics.feedback(vibration))
         }
-        val fallback = when (vibration) {
-            AppSettingsStore.Vibration.LIGHT -> HapticFeedbackConstants.CLOCK_TICK
-            AppSettingsStore.Vibration.MEDIUM -> HapticFeedbackConstants.KEYBOARD_TAP
-            AppSettingsStore.Vibration.STRONG -> HapticFeedbackConstants.LONG_PRESS
-        }
-        window?.window?.decorView?.performHapticFeedback(fallback)
     }
 
     private val audioManager: AudioManager? by lazy {
@@ -2618,13 +2940,15 @@ class KryptosImeService : InputMethodService() {
         else -> ","
     }
 
-    private fun punctAlternates(): List<String> = PUNCT_ALTERNATES.map {
-        when {
-            isChinese -> FULL_WIDTH[it] ?: it
-            isPersian -> PERSIAN_PUNCT[it] ?: it
-            else -> it
+    private fun punctAlternates(): List<String> =
+        if (langCode == "es") SPANISH_PUNCT_ALTERNATES
+        else PUNCT_ALTERNATES.map {
+            when {
+                isChinese -> FULL_WIDTH[it] ?: it
+                isPersian -> PERSIAN_PUNCT[it] ?: it
+                else -> it
+            }
         }
-    }
 
     private fun letterAlternates(label: String): List<String> {
         if (passwordField || isChinese) return emptyList()
@@ -2637,7 +2961,6 @@ class KryptosImeService : InputMethodService() {
         anchor: RectF,
         viewOffsetX: Float,
         chars: List<String>,
-        typed: String?,
         pointerId: Int,
     ) {
         if (passwordField || chars.size < 2) return
@@ -2695,7 +3018,6 @@ class KryptosImeService : InputMethodService() {
         altLeft = x - viewOffsetX + pad
         altStep = itemW.toFloat()
         altChars = ordered
-        altTyped = typed
         altPointer = pointerId
         altIndex = -1
         selectAlternate(if (rightward) 0 else altChars.lastIndex)
@@ -2724,13 +3046,9 @@ class KryptosImeService : InputMethodService() {
         val index = altIndex
         if (index < 0) return false
         val char = altChars.getOrNull(index)
-        val typed = altTyped
         hideAlternates()
         if (char.isNullOrEmpty()) return false
-        when {
-            typed == null -> typeChar(char)
-            char != typed -> replaceTypedChar(char)
-        }
+        typeChar(char)
         return true
     }
 
@@ -2738,7 +3056,6 @@ class KryptosImeService : InputMethodService() {
         if (altIndex < 0 && altPopup?.isShowing != true) return
         altIndex = -1
         altChars = emptyList()
-        altTyped = null
         altPointer = -1
         altPopup?.dismiss()
     }
@@ -2832,7 +3149,7 @@ class KryptosImeService : InputMethodService() {
         if (emojiOpen) return
         val panel = emojiPanel ?: buildEmojiPanel().also {
             emojiPanel = it
-            keyArea.addView(it, FrameLayout.LayoutParams(MATCH, FrameLayout.LayoutParams.MATCH_PARENT))
+            keyArea.addView(it, insetParams())
         }
         keyGrid.cancelTouches()
         hideKeyPopup()
@@ -2867,6 +3184,7 @@ class KryptosImeService : InputMethodService() {
     }
 
     private fun beginVoice() {
+        noteHostEdit()
         keyGrid.cancelTouches()
         hideKeyPopup()
         hideAlternates()
@@ -3327,11 +3645,15 @@ class KryptosImeService : InputMethodService() {
 
         private val keyH = dp(keyHeightDp).toFloat()
         private val rowGap = dp(keyGapDp).toFloat()
-        private val labelScale = keyH / dp(48.5f).toFloat()
-        private val hGap = dp(5f).toFloat()
+        private val labelH = dp(KeyMetrics.labelHeightDp(compactKeys)).toFloat()
+        private val labelScale = labelH / dp(KeyMetrics.labelHeightDp(compact = false)).toFloat()
+        private var hGap = 0f
         private val radius = dp(9f).toFloat()
         private val edge = dp(1.5f).toFloat()
-        private val yBias = dp(5f).toFloat()
+        private val hysteresis = KeyZones.HYSTERESIS_DP * resources.displayMetrics.density
+        val insets = Rect()
+        private var faceTops = FloatArray(0)
+        private val rowShifts = FloatArray(3)
         private val stepX = dp(8f).toFloat()
         private val stepY = dp(22f).toFloat()
         private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -3341,12 +3663,15 @@ class KryptosImeService : InputMethodService() {
         private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
         private val faceRect = RectF()
 
-        private inner class Touch(var key: Key, val row: Int, val col: Int, val downX: Float, val downY: Float) {
+        private inner class Touch(var key: Key, var row: Int, var col: Int, val downX: Float, val downY: Float) {
             var stepsX = 0
             var stepsY = 0
             var moved = false
             var committed = false
             var holdRunnable: Runnable? = null
+            var anchorX = downX
+            var anchorY = downY
+            var slid = false
         }
 
         private val active = mutableMapOf<Int, Touch>()
@@ -3411,23 +3736,105 @@ class KryptosImeService : InputMethodService() {
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { layoutKeys() }
 
+        private fun updateKeyGap(cell: Float) {
+            hGap = dp(KeyMetrics.keyGapDp(keyDimensions, cell / resources.displayMetrics.density)).toFloat()
+        }
+
+        private fun updateFaceTops() {
+            faceTops = FloatArray(keys.size) { insets.top + it * (keyH + rowGap) }
+        }
+
+        private fun cellTop(row: Int): Float = if (row == 0) 0f else faceTops[row]
+
+        private fun cellBottom(row: Int): Float = if (row == keys.lastIndex) height.toFloat() else faceTops[row + 1]
+
         private fun layoutKeys() {
-            val w = width.toFloat()
+            val w = (width - insets.left - insets.right).toFloat()
+            if (keys.any { row -> row.any { it.id == "gap" } }) {
+                layoutSplit(w)
+                return
+            }
+            val columns = keys.firstOrNull()?.sumOf { it.weight.toDouble() }?.toFloat() ?: return
+            updateKeyGap(w / columns)
+            updateFaceTops()
             keys.forEachIndexed { i, row ->
-                val top = i * (keyH + rowGap)
+                val top = faceTops[i]
                 val total = row.sumOf { it.weight.toDouble() }.toFloat()
-                var x = 0f
+                val first = row.indexOfFirst { it.id != "pad" }
+                val last = row.indexOfLast { it.id != "pad" }
+                var x = insets.left.toFloat()
                 row.forEachIndexed { j, key ->
                     val kw = w * key.weight / total
                     key.visual.set(x + hGap / 2, top, x + kw - hGap / 2, top + keyH)
-                    key.cell.set(
-                        if (j == 0) 0f else x,
-                        if (i == 0) -1000f else top - rowGap / 2,
-                        if (j == row.lastIndex) w else x + kw,
-                        if (i == keys.lastIndex) height + 1000f else top + keyH + rowGap / 2,
-                    )
+                    if (key.id == "pad") {
+                        key.cell.setEmpty()
+                    } else {
+                        key.cell.set(
+                            if (j == first) 0f else x,
+                            cellTop(i),
+                            if (j == last) width.toFloat() else x + kw,
+                            cellBottom(i),
+                        )
+                    }
                     x += kw
                 }
+            }
+        }
+
+        private fun layoutSplit(w: Float) {
+            val x0 = insets.left.toFloat()
+            val halfWidth = w * SplitKeys.HALF
+            val gapRight = w - halfWidth
+            val sides = keys.map { row ->
+                val gap = row.indexOfFirst { it.id == "gap" }
+                if (gap < 0) row to emptyList() else row.subList(0, gap) to row.subList(gap + 1, row.size)
+            }
+            val weights = sides.map { (left, right) -> left.map { it.weight } to right.map { it.weight } }
+            val unit = SplitKeys.unit(weights, w)
+            updateKeyGap(unit)
+            updateFaceTops()
+            keys.forEachIndexed { i, row ->
+                val top = faceTops[i]
+                val cellTop = cellTop(i)
+                val cellBottom = cellBottom(i)
+                val (left, right) = sides[i]
+                val leftWidths = sideWidths(left, unit, w)
+                placeSide(left, leftWidths, x0 + halfWidth - leftWidths.sum(), 0f, x0 + halfWidth, top, cellTop, cellBottom)
+                placeSide(
+                    right, sideWidths(right, unit, w), x0 + gapRight, x0 + gapRight, width.toFloat(),
+                    top, cellTop, cellBottom,
+                )
+                row.firstOrNull { it.id == "gap" }?.let { gap ->
+                    gap.visual.set(x0 + halfWidth, top, x0 + halfWidth, top)
+                    gap.cell.set(x0 + halfWidth, cellTop, x0 + gapRight, cellBottom)
+                }
+            }
+        }
+
+        private fun sideWidths(side: List<Key>, unit: Float, w: Float): List<Float> =
+            SplitKeys.widths(side.map { it.weight }, side.indexOfFirst { it.id == "space" }, unit, w)
+
+        private fun placeSide(
+            side: List<Key>,
+            widths: List<Float>,
+            start: Float,
+            cellStart: Float,
+            cellEnd: Float,
+            top: Float,
+            cellTop: Float,
+            cellBottom: Float,
+        ) {
+            var x = start
+            side.forEachIndexed { j, key ->
+                val kw = widths[j]
+                key.visual.set(x + hGap / 2, top, x + kw - hGap / 2, top + keyH)
+                key.cell.set(
+                    if (j == 0) cellStart else x,
+                    cellTop,
+                    if (j == side.lastIndex) cellEnd else x + kw,
+                    cellBottom,
+                )
+                x += kw
             }
         }
 
@@ -3437,7 +3844,7 @@ class KryptosImeService : InputMethodService() {
             fun faded(c: Int): Int = ColorUtils.setAlphaComponent(c, Color.alpha(c) * la / 255)
             keys.forEach { row ->
                 row.forEach { key ->
-                    if (key.id == "pad") return@forEach
+                    if (key.id == "pad" || key.id == "gap") return@forEach
                     val bg = when {
                         key.id == "ret" -> palette.accent
                         key.id == "shift" && shiftState > 0 -> palette.key
@@ -3456,12 +3863,12 @@ class KryptosImeService : InputMethodService() {
                         else -> palette.text
                     }
                     if (key.icon != null) {
-                        drawKeyIcon(canvas, key.icon, r.centerX(), r.centerY(), keyH * 0.41f, faded(iconColor))
+                        drawKeyIcon(canvas, key.icon, r.centerX(), r.centerY(), labelH * 0.41f, faded(iconColor))
                         if (key.id == "lang") drawHoldMark(canvas, r, faded(palette.textSecondary))
                     } else if (key.id == "comma") {
                         drawKeyIcon(
                             canvas, KeyIcon.EMOJI, r.centerX(), r.top + keyH * 0.32f,
-                            keyH * 0.30f, faded(palette.textSecondary),
+                            labelH * 0.30f, faded(palette.textSecondary),
                         )
                         labelPaint.typeface = Typeface.DEFAULT
                         labelPaint.textSize = sp(30f * scale)
@@ -3559,8 +3966,8 @@ class KryptosImeService : InputMethodService() {
 
         private val a11y = object : ExploreByTouchHelper(this) {
             override fun getVirtualViewAt(x: Float, y: Float): Int {
-                val key = keyAt(x, y - yBias) ?: return HOST_ID
-                if (key.id == "pad") return HOST_ID
+                val key = keyAt(x, y) ?: return HOST_ID
+                if (key.id == "pad" || key.id == "gap") return HOST_ID
                 return indexOf(key)
             }
 
@@ -3568,7 +3975,7 @@ class KryptosImeService : InputMethodService() {
                 var i = 0
                 keys.forEach { row ->
                     row.forEach { k ->
-                        if (k.id != "pad") ids.add(i)
+                        if (k.id != "pad" && k.id != "gap") ids.add(i)
                         i++
                     }
                 }
@@ -3636,19 +4043,82 @@ class KryptosImeService : InputMethodService() {
             a11y.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
 
         private fun keyAt(x: Float, y: Float): Key? {
-            var best: Key? = null
-            var bestDist = Float.MAX_VALUE
-            keys.forEach { row ->
-                row.forEach { key ->
-                    if (key.id == "pad") return@forEach
-                    if (key.cell.contains(x, y)) return key
-                    val dx = x - key.visual.centerX()
-                    val dy = y - key.visual.centerY()
-                    val d = dx * dx + dy * dy
-                    if (d < bestDist) { bestDist = d; best = key }
+            val row = keys.getOrNull(KeyZones.rowAt(y, faceTops, rowShifts)) ?: return null
+            var nearest: Key? = null
+            var nearestDist = Float.MAX_VALUE
+            for (key in row) {
+                if (key.id == "pad") continue
+                if (x >= key.cell.left && x < key.cell.right) return if (key.id == "gap") null else key
+                if (key.id == "gap") continue
+                val d = abs(x - key.visual.centerX())
+                if (d < nearestDist) {
+                    nearestDist = d
+                    nearest = key
                 }
             }
-            return best
+            return nearest
+        }
+
+        private fun refreshShifts() {
+            val offsets = if (compactKeys || splitKeys) null else TouchCalibration.current()
+            val density = resources.displayMetrics.density
+            for (i in rowShifts.indices) {
+                rowShifts[i] = offsets?.shiftDp(i, rowGap / density, keyH / density)?.times(density) ?: 0f
+            }
+        }
+
+        private fun learnTouch(t: Touch) {
+            if (compactKeys || splitKeys || passwordField || noLearningField) return
+            if (!t.slid && !t.key.visual.contains(t.downX, t.downY)) return
+            val density = resources.displayMetrics.density
+            TouchCalibration.record(t.row, (t.downY - t.key.visual.centerY()) / density, (keyH + rowGap) / density)
+        }
+
+        private fun rebuildPressed() {
+            pressed.clear()
+            active.values.forEach { pressed.add(it.key) }
+        }
+
+        private fun scheduleAlternates(t: Touch, pointerId: Int, anchor: RectF, chars: List<String>) {
+            t.holdRunnable?.let { handler.removeCallbacks(it) }
+            t.holdRunnable = null
+            if (chars.size < 2) return
+            val r = Runnable {
+                if (isAttachedToWindow && active[pointerId] === t && !t.committed) {
+                    openAlternates(anchor, chars, pointerId)
+                }
+            }
+            t.holdRunnable = r
+            handler.postDelayed(r, ALT_HOLD_MS)
+        }
+
+        private fun commitChar(t: Touch) {
+            t.committed = true
+            t.holdRunnable?.let { handler.removeCallbacks(it) }
+            t.holdRunnable = null
+            learnTouch(t)
+            dispatchKey(t.key, fromTouch = true)
+        }
+
+        private fun retarget(t: Touch, pointerId: Int, x: Float, y: Float) {
+            val next = keyAt(x, y) ?: return
+            if (next === t.key || next.id != "char") return
+            val cell = t.key.cell
+            if (KeyZones.distanceOutside(cell.left, cell.top, cell.right, cell.bottom, x, y) < hysteresis) return
+            val (row, col) = positionOf(next)
+            t.key = next
+            t.row = row
+            t.col = col
+            t.anchorX = x
+            t.anchorY = y
+            t.slid = true
+            rebuildPressed()
+            haptic()
+            sound(next.id)
+            val anchor = rectInWindow(next)
+            showKeyPopup(next.label, anchor)
+            scheduleAlternates(t, pointerId, anchor, letterAlternates(next.label))
+            invalidate()
         }
 
         fun cancelTouches() {
@@ -3684,8 +4154,9 @@ class KryptosImeService : InputMethodService() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                     val idx = e.actionIndex
-                    val key = keyAt(e.getX(idx), e.getY(idx) - yBias) ?: return true
-                    flushPendingPunct()
+                    flushPending()
+                    refreshShifts()
+                    val key = keyAt(e.getX(idx), e.getY(idx)) ?: return true
                     val (row, col) = positionOf(key)
                     val pointerId = e.getPointerId(idx)
                     val touch = Touch(key, row, col, e.getX(idx), e.getY(idx))
@@ -3706,18 +4177,9 @@ class KryptosImeService : InputMethodService() {
                     if (key.id == "char" || key.id == "punct") {
                         val anchor = rectInWindow(key)
                         showKeyPopup(key.label, anchor)
-                        val typed = if (key.id == "char") key.label else null
                         val chars =
                             if (key.id == "char") letterAlternates(key.label) else punctAlternates()
-                        if (chars.size > 1) {
-                            val r = Runnable {
-                                if (isAttachedToWindow && active.containsValue(touch)) {
-                                    openAlternates(anchor, chars, typed, pointerId)
-                                }
-                            }
-                            touch.holdRunnable = r
-                            handler.postDelayed(r, ALT_HOLD_MS)
-                        }
+                        scheduleAlternates(touch, pointerId, anchor, chars)
                     }
                     if (key.id == "comma") {
                         val anchor = rectInWindow(key)
@@ -3731,7 +4193,7 @@ class KryptosImeService : InputMethodService() {
                         touch.holdRunnable = r
                         handler.postDelayed(r, ALT_HOLD_MS)
                     }
-                    if (key.id != "punct" && key.id != "lang" && key.id != "comma") {
+                    if (key.id != "char" && key.id != "punct" && key.id != "lang" && key.id != "comma") {
                         dispatchKey(key, fromTouch = true)
                     }
                     invalidate()
@@ -3752,11 +4214,12 @@ class KryptosImeService : InputMethodService() {
                         if (t.key.id == "char") {
                             val hold = t.holdRunnable
                             if (hold != null &&
-                                (abs(e.getX(i) - t.downX) > slop * 2 || abs(e.getY(i) - t.downY) > slop * 2)
+                                (abs(e.getX(i) - t.anchorX) > slop * 2 || abs(e.getY(i) - t.anchorY) > slop * 2)
                             ) {
                                 handler.removeCallbacks(hold)
                                 t.holdRunnable = null
                             }
+                            if (!t.committed) retarget(t, id, e.getX(i), e.getY(i))
                             continue
                         }
                         if (t.key.id != "space") continue
@@ -3779,7 +4242,10 @@ class KryptosImeService : InputMethodService() {
                         val ownsAlternates = pointerId == altPointer
                         when (t.key.id) {
                             "space" -> {
-                                if (!t.moved) spaceTapped()
+                                if (!t.moved) {
+                                    spaceTapped()
+                                    learnTouch(t)
+                                }
                                 if (active.values.none { it.key.id == "space" }) setTrackpad(false)
                             }
                             "bs" -> stopRepeat()
@@ -3791,7 +4257,7 @@ class KryptosImeService : InputMethodService() {
                                 if (noPreviewKeysLeft()) fadeOutKeyPopup()
                             }
                             "char" -> {
-                                if (ownsAlternates) commitAlternate()
+                                if (ownsAlternates) commitAlternate() else if (!t.committed) commitChar(t)
                                 if (noPreviewKeysLeft()) fadeOutKeyPopup()
                             }
                             "comma" -> {
@@ -3816,14 +4282,19 @@ class KryptosImeService : InputMethodService() {
         private fun noPreviewKeysLeft(): Boolean =
             active.values.none { it.key.id == "char" || it.key.id == "punct" || it.key.id == "comma" }
 
-        private fun flushPendingPunct() {
+        private fun flushPending() {
             if (alternatesOpen() || commaMenuOpen()) return
-            for (t in active.values) {
-                if ((t.key.id != "punct" && t.key.id != "comma") || t.committed) continue
-                t.committed = true
-                t.holdRunnable?.let { handler.removeCallbacks(it) }
-                t.holdRunnable = null
-                dispatchKey(t.key, fromTouch = true)
+            for (t in active.values.toList()) {
+                if (t.committed) continue
+                when (t.key.id) {
+                    "char" -> commitChar(t)
+                    "punct", "comma" -> {
+                        t.committed = true
+                        t.holdRunnable?.let { handler.removeCallbacks(it) }
+                        t.holdRunnable = null
+                        dispatchKey(t.key, fromTouch = true)
+                    }
+                }
             }
         }
 
@@ -3833,11 +4304,11 @@ class KryptosImeService : InputMethodService() {
             showCommaMenu(anchor, loc[0].toFloat(), pointerId)
         }
 
-        private fun openAlternates(anchor: RectF, chars: List<String>, typed: String?, pointerId: Int) {
+        private fun openAlternates(anchor: RectF, chars: List<String>, pointerId: Int) {
             val loc = IntArray(2)
             getLocationInWindow(loc)
             hideKeyPopup()
-            showAlternates(anchor, loc[0].toFloat(), chars, typed, pointerId)
+            showAlternates(anchor, loc[0].toFloat(), chars, pointerId)
         }
 
         private fun rectInWindow(key: Key): RectF {
@@ -3864,6 +4335,8 @@ class KryptosImeService : InputMethodService() {
 
         private val PUNCT_ALTERNATES = listOf(",", "?", "!", ":", ";", "-")
 
+        private val SPANISH_PUNCT_ALTERNATES = listOf(",", "?", "¿", "!", "¡", ":", "-")
+
         const val ZWNJ = "\u200C"
         const val ZWNJ_LABEL = "\u0640 \u0640"
         const val ALT_HOLD_MS = 300L
@@ -3873,15 +4346,27 @@ class KryptosImeService : InputMethodService() {
         const val COMPOSE_ICON_ID = 0x4B430001
         const val VOICE_ICON_ID = 0x4B430002
         const val CHIP_HEIGHT_DP = 30f
+        const val PROFILE_TEXT_MIN_DP = 36f
+        const val GAP_CARD_INSET_DP = 4f
         const val COMPOSE_ACTION_HEIGHT_DP = 34f
         const val COMPOSE_ACTION_COMPACT_DP = 26f
         const val FIELD_MIN_DP = 24f
+        const val LARGE_SCREEN_DP = 600
+        const val CIPHER_TAIL_CHARS = 24
         const val BAR_BUTTON_DP = 56f
         const val BAR_BUTTON_RADIUS_DP = 12f
         const val BAR_ICON_DP = 21f
         const val BAR_SEND_BADGE_DP = 16f
         const val BAR_MIC_DP = 44f
+        const val BAR_TIGHT_SMALL_DP = 36f
+        const val BAR_TIGHT_BUTTON_DP = 44f
+        const val BAR_TIGHT_GAP_DP = 4f
+        const val BAR_CHIPS_ROOMY_DP = 130f
+        const val BAR_CHIPS_MIN_DP = 64f
+        const val BAR_CHIPS_TIGHT_DP = 12f
         const val BAR_MIC_HEIGHT_DP = 36f
+        const val BAR_BUTTON_COMPACT_DP = 36f
+        const val BAR_SUGGESTIONS_DP = 210f
         const val BAR_MIC_RADIUS_DP = 16f
         const val BAR_MIC_ICON_DP = 18f
         const val VOICE_MAX_MS = 120_000L

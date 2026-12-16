@@ -56,13 +56,16 @@ public enum LetterStego {
 
     private static let persian = alphabet("ابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی", blockBytes: 5)
 
-    private static let tables = [russian, english, chinese, persian]
+    private static let spanish = alphabet("aábcdeéfghiíjklmnñoópqrstuúüvwxyz", blockBytes: 5)
+
+    private static let tables = [russian, english, chinese, persian, spanish]
 
     private static func table(for language: StegoLanguage) -> Alphabet {
         switch language {
         case .russian: return russian
         case .chinese: return chinese
         case .persian: return persian
+        case .spanish: return spanish
         case .english, .german, .portuguese: return english
         }
     }
@@ -97,16 +100,23 @@ public enum LetterStego {
     }
 
     public static func decode(_ text: String) -> Data? {
+        frames(text, limit: 1).first
+    }
+
+    static func frames(_ text: String, limit: Int) -> [Data] {
+        var found: [Data] = []
+        guard limit > 0 else { return found }
         for token in tokenize(text) {
             let chars = Array(token)
             for a in tables {
                 guard chars.count >= a.minChars, a.index[chars[0]] != nil,
-                      structurallyValid(chars.count, a) else { continue }
-                guard let framed = unpack(chars, a) else { continue }
-                if let payload = unframe(framed) { return payload }
+                      structurallyValid(chars.count, a),
+                      let framed = unpack(chars, a), let payload = unframe(framed) else { continue }
+                found.append(payload)
+                if found.count == limit { return found }
             }
         }
-        return nil
+        return found
     }
 
     private static func structurallyValid(_ count: Int, _ a: Alphabet) -> Bool {

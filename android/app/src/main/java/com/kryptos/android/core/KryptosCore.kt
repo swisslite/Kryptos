@@ -12,5 +12,8 @@ object KryptosCore {
         return String(PasswordCipher.decrypt(raw, password), Charsets.UTF_8)
     }
 
-    fun containsMessage(text: String): Boolean = WireFormat.isToken(text)
+    fun containsMessage(text: String): Boolean {
+        if (!WireFormat.isToken(text)) return false
+        return WireFormat.tokenBytes(text)?.let(PasswordCipher::isSealed) == true
+    }
 }

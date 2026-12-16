@@ -19,6 +19,8 @@ import com.kryptos.android.signal.AppSettingsStore
 import com.kryptos.android.store.SecureStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 object AppLock {
     val locked = MutableStateFlow(false)
@@ -121,13 +123,26 @@ object AppLock {
     @Volatile var hasLaunched = false
         private set
 
+    @Volatile private var armedBlind = false
+
     fun onLaunch(context: android.content.Context) {
         hasLaunched = true
         refreshLockAvailability()
         val unknown = !AppSettingsStore.settingsAvailable()
         val armed = (unknown || AppSettingsStore.appLock) && lockUsable(context)
+        armedBlind = armed && unknown
         locked.value = armed
         if (armed) closeSession()
+    }
+
+    fun settleBlindLock(context: android.content.Context) {
+        if (!armedBlind || !AppSettingsStore.settingsAvailable()) return
+        armedBlind = false
+        synchronized(session) {
+            if (authInFlight || !locked.value) return
+            if (AppSettingsStore.appLock && lockUsable(context)) return
+            locked.value = false
+        }
     }
 
     private fun deviceLocked(context: Context): Boolean =
@@ -252,6 +267,30 @@ object AppLock {
         settle(context, ownScreen)
     }
 
+    enum class Guest { OPEN, LOCKED, UNAVAILABLE }
+
+    fun enterGuest(context: Context): Guest {
+        refreshLockAvailability()
+        if (!isCryptoSessionLocked(context)) return Guest.OPEN
+        if (!AppSettingsStore.settingsAvailable() || deviceLocked(context)) return Guest.UNAVAILABLE
+        synchronized(session) {
+            if (!authInFlight && !locked.value) {
+                locked.value = true
+                closeSession()
+            }
+            session.resume()
+        }
+        return Guest.LOCKED
+    }
+
+    fun leaveGuest() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(session) {
+            session.leave(now)
+            if (AppSettingsStore.appLock && !locked.value) LockSession.open(now + SESSION_AFTER_LEAVING_MS)
+        }
+    }
+
     private fun settleReturn() {
         val context = probing ?: return
         val ownScreen = !departed
@@ -276,7 +315,7 @@ object AppLock {
 
     fun prompt(activity: FragmentActivity) {
         if (AppSettingsStore.appLockCodeOnly) return
-        if (authInFlight || !locked.value) return
+        if (authInFlight || !locked.value || activity.supportFragmentManager.isStateSaved) return
         authInFlight = true
         val executor = ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt(activity, executor, object : BiometricPrompt.AuthenticationCallback() {
@@ -305,7 +344,7 @@ object AppLock {
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
     }
 
-    enum class CodeOutcome { REJECTED, UNLOCKED, WIPED }
+    enum class CodeOutcome { REJECTED, UNLOCKED, WIPED, UNAVAILABLE }
 
     private const val FREE_ATTEMPTS = 5
     private const val FIRST_LOCKOUT_MS = 60_000L
@@ -326,15 +365,22 @@ object AppLock {
 
     @Volatile private var lastAttemptAt = 0L
 
+    private val codeAttempt = Mutex()
+
     private fun codeThrottleMillis(): Long =
         remainingThrottle(throttleFor(AppSettingsStore.codeFailures), lastAttemptAt, SystemClock.elapsedRealtime())
 
     suspend fun submitCode(context: android.content.Context, code: String): CodeOutcome {
         if (code.length < AppSettingsStore.CODE_MIN_LENGTH) return CodeOutcome.REJECTED
+        return codeAttempt.withLock { checkCode(context, code) }
+    }
+
+    private suspend fun checkCode(context: android.content.Context, code: String): CodeOutcome {
         val wait = codeThrottleMillis()
         if (wait > 0L) delay(wait)
         lastAttemptAt = SystemClock.elapsedRealtime()
         val check = AppSettingsStore.verifyCodes(code)
+        if (!check.readable) return CodeOutcome.UNAVAILABLE
         if (check.panic) {
             AppSettingsStore.codeFailures = 0
             DataWipe.wipe(context)

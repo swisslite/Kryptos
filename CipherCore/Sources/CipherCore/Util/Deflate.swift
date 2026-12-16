@@ -26,10 +26,11 @@ public enum Deflate {
 
     /// Reads the body as the flag describes it and falls back to the other reading. Strict UTF-8,
     /// so damaged bytes fail instead of arriving as replacement characters.
-    public static func text(_ data: Data, deflated: Bool) -> String? {
-        let flagged = deflated ? decompress(data) : data
+    public static func text(_ data: Data, deflated: Bool, limit: Int = maxOutput) -> String? {
+        let stored = data.count <= limit ? data : nil
+        let flagged = deflated ? decompress(data, limit: limit) : stored
         if let direct = flagged.flatMap(strictText) { return direct }
-        let other = deflated ? data : decompress(data)
+        let other = deflated ? stored : decompress(data, limit: limit)
         return other.flatMap(strictText)
     }
 

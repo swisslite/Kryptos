@@ -1,5 +1,6 @@
 package com.kryptos.android.core
 
+import java.text.Normalizer
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -26,7 +27,7 @@ object PasswordCipher {
         return cipher.doFinal(body)
     }
 
-    fun openBody(sealed: ByteArray, key: ByteArray, nonce: ByteArray, version: Byte): ByteArray {
+    fun openBody(sealed: ByteArray, key: ByteArray, nonce: ByteArray, version: Byte, limit: Int = Deflate.MAX_OUTPUT): ByteArray {
         if (sealed.size < TAG_LEN) throw CipherException(CipherException.Kind.DECRYPTION_FAILED)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
@@ -43,15 +44,18 @@ object PasswordCipher {
             content = Padding.unframe(content) ?: throw CipherException(CipherException.Kind.DECRYPTION_FAILED)
         }
         if (flag and 0x01 != 0) {
-            return Deflate.decompress(content) ?: throw CipherException(CipherException.Kind.DECRYPTION_FAILED)
+            return Deflate.decompress(content, limit) ?: throw CipherException(CipherException.Kind.DECRYPTION_FAILED)
         }
         return content
     }
 
+    fun isSealed(data: ByteArray): Boolean =
+        data.size >= SALT_LEN + 1 + TAG_LEN && data[SALT_LEN] == Argon2id.PROFILE_VERSION
+
     fun encrypt(plaintext: ByteArray, password: String, pad: Boolean = false): ByteArray {
         val salt = randomBytes(SALT_LEN)
         val version = Argon2id.PROFILE_VERSION
-        val km = Argon2id.derive(password, salt, DERIVED_LEN)
+        val km = Argon2id.derive(PasswordForm.canonical(password), salt, DERIVED_LEN)
         val key = km.copyOfRange(0, KEY_LEN)
         val nonce = km.copyOfRange(KEY_LEN, DERIVED_LEN)
         km.fill(0)
@@ -64,21 +68,36 @@ object PasswordCipher {
         return salt + version + sealed
     }
 
-    fun decrypt(data: ByteArray, password: String): ByteArray {
-        if (data.size < SALT_LEN + 1 + TAG_LEN) throw CipherException(CipherException.Kind.MALFORMED)
+    fun decrypt(data: ByteArray, password: String, limit: Int = Deflate.MAX_OUTPUT): ByteArray {
+        if (!isSealed(data)) throw CipherException(CipherException.Kind.MALFORMED)
         val salt = data.copyOfRange(0, SALT_LEN)
-        val version = data[SALT_LEN]
-        if (version != Argon2id.PROFILE_VERSION) throw CipherException(CipherException.Kind.MALFORMED)
+        val version = Argon2id.PROFILE_VERSION
         val sealed = data.copyOfRange(SALT_LEN + 1, data.size)
-        val km = Argon2id.derive(password, salt, DERIVED_LEN)
-        val key = km.copyOfRange(0, KEY_LEN)
-        val nonce = km.copyOfRange(KEY_LEN, DERIVED_LEN)
-        km.fill(0)
-        try {
-            return openBody(sealed, key, nonce, version)
-        } finally {
-            key.fill(0)
-            nonce.fill(0)
+        return PasswordForm.firstMatch(password) { secret ->
+            val km = Argon2id.derive(secret, salt, DERIVED_LEN)
+            val key = km.copyOfRange(0, KEY_LEN)
+            val nonce = km.copyOfRange(KEY_LEN, DERIVED_LEN)
+            km.fill(0)
+            try {
+                openBody(sealed, key, nonce, version, limit)
+            } finally {
+                key.fill(0)
+                nonce.fill(0)
+            }
         }
+    }
+}
+
+object PasswordForm {
+    fun canonical(password: String): String = Normalizer.normalize(password, Normalizer.Form.NFC)
+
+    internal inline fun <T> firstMatch(password: String, attempt: (String) -> T): T {
+        val canonical = canonical(password)
+        try {
+            return attempt(canonical)
+        } catch (e: CipherException) {
+            if (e.kind != CipherException.Kind.DECRYPTION_FAILED || canonical == password) throw e
+        }
+        return attempt(password)
     }
 }

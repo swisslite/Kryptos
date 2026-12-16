@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.withResumed
 import com.kryptos.android.R
 import com.kryptos.android.security.AppLock
 import com.kryptos.android.signal.AppSettingsStore
@@ -63,15 +64,16 @@ fun LockGate(activity: FragmentActivity, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun LockScreen(activity: FragmentActivity) {
+internal fun LockScreen(activity: FragmentActivity) {
     var code by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var wrong by remember { mutableStateOf(false) }
+    var unavailable by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val codeOnly = remember { AppSettingsStore.appLockCodeOnly }
 
-    LaunchedEffect(Unit) { if (!codeOnly) AppLock.prompt(activity) }
+    LaunchedEffect(Unit) { if (!codeOnly) activity.lifecycle.withResumed { AppLock.prompt(activity) } }
 
     Box(Modifier.fillMaxSize()) {
         ScreenBackground()
@@ -115,14 +117,14 @@ private fun LockScreen(activity: FragmentActivity) {
                     Spacer(Modifier.height(6.dp))
                     KTextField(
                         code,
-                        { code = it; wrong = false },
+                        { code = it; wrong = false; unavailable = false },
                         password = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
-                    if (wrong) {
+                    if (wrong || unavailable) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            stringResource(R.string.lock_code_wrong),
+                            stringResource(if (unavailable) R.string.storage_unavailable else R.string.lock_code_wrong),
                             fontSize = 13.sp, color = K.danger,
                         )
                     }
@@ -135,6 +137,7 @@ private fun LockScreen(activity: FragmentActivity) {
                         val entered = code
                         code = ""
                         wrong = false
+                        unavailable = false
                         checking = true
                         scope.launch {
                             val outcome = withContext(Dispatchers.Default + NonCancellable) {
@@ -142,6 +145,7 @@ private fun LockScreen(activity: FragmentActivity) {
                             }
                             checking = false
                             wrong = outcome == AppLock.CodeOutcome.REJECTED
+                            unavailable = outcome == AppLock.CodeOutcome.UNAVAILABLE
                         }
                     }
                 }

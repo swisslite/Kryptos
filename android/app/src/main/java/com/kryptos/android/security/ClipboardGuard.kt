@@ -11,7 +11,6 @@ import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
-import com.kryptos.android.core.CachePurge
 import com.kryptos.android.core.sha256Hex
 import com.kryptos.android.signal.AppSettingsStore
 import com.kryptos.android.store.SecureStore
@@ -28,10 +27,6 @@ object ClipboardGuard {
     private const val MAX_BLOCKED_RETRIES = 20
 
     @Volatile private var blockedRetries = 0
-
-    init {
-        CachePurge.register { forget() }
-    }
 
     @Synchronized
     fun forget() {

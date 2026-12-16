@@ -1,0 +1,5 @@
+IMPORTANTE: para que os modos esteganográficos e a criptografia funcionem bem, todos os participantes da conversa precisam atualizar o app.
+
+Suporte ao espanhol. Otimização para aparelhos Fold. Seleção automática do contato para criptografar. Suporte a grupos (em beta no momento). Criptografia de arquivos (pode ser ativada nas configurações do teclado). Armazenamento otimizado do histórico de conversas. Comparação de chaves nas conversas. Bibliotecas atualizadas.
+
+Outras correções e mudanças.

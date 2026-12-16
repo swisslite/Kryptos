@@ -234,7 +234,9 @@ fun PgpScreen(modifier: Modifier = Modifier) {
                     fontSize = if (encrypting) 13.sp else 16.sp,
                     fontFamily = if (encrypting) FontFamily.Monospace else null,
                     color = K.textPrimary,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.ContentOrLtr),
                     modifier = Modifier
+                        .fillMaxWidth()
                         .heightIn(max = 220.dp)
                         .verticalScroll(rememberScrollState()),
                 )
@@ -442,6 +444,7 @@ private fun PgpShareSheet(onDismiss: () -> Unit) {
         Text(
             key,
             fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = K.textPrimary,
+            style = LocalTextStyle.current.copy(textDirection = TextDirection.ContentOrLtr),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)

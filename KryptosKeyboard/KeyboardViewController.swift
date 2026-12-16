@@ -24,8 +24,8 @@ enum KeyboardMetrics {
     }
 
     static func panelHeight(compose: Bool, suggestions: Bool, fieldSize: KeyboardConfig.FieldSize,
-                            compact: Bool) -> CGFloat {
-        cryptoBarTop + cryptoBarHeight + barGap + chromeSlack + KB.rowsHeight(compact: compact)
+                            keys: KeyboardConfig.KeyDimensions, compact: Bool) -> CGFloat {
+        cryptoBarTop + cryptoBarHeight + barGap + chromeSlack + KB.rowsHeight(keys, compact: compact)
             + (compose ? composeHeight(fieldSize, compact: compact) : 0)
             + (suggestions ? suggestionHeight : 0)
     }
@@ -43,6 +43,7 @@ enum KeyboardMetrics {
 final class KeyboardAppearance: ObservableObject {
     @Published var fieldSize: KeyboardConfig.FieldSize = .small
     @Published var keySize: KeyboardConfig.KeySize = .medium
+    @Published var keyDimensions: KeyboardConfig.KeyDimensions = .medium
     @Published var keyPreview = true
     @Published var availableHeight: CGFloat?
 }
@@ -143,7 +144,8 @@ final class KeyboardViewController: UIInputViewController {
                     guard !opened else { return }
                     Task { @MainActor in events.linkNotOpened.send() }
                 }
-            }
+            },
+            openApp: { [weak self] url, done in self?.openApp(url, done) ?? done(false) }
         )
         let host = UIHostingController(rootView: panel)
         host.view.backgroundColor = .clear
@@ -154,7 +156,8 @@ final class KeyboardViewController: UIInputViewController {
         attachPanel()
 
         let height = KeyboardMetrics.panelHeight(compose: composeEnabled, suggestions: suggestionsEnabled,
-                                                 fieldSize: appearance.fieldSize, compact: compactLayout)
+                                                 fieldSize: appearance.fieldSize, keys: appearance.keyDimensions,
+                                                 compact: compactLayout)
         let heightAnchor = view.heightAnchor.constraint(equalToConstant: height)
         heightConstraint = heightAnchor
         NSLayoutConstraint.activate([
@@ -168,6 +171,18 @@ final class KeyboardViewController: UIInputViewController {
         registerForTraitChanges([UITraitVerticalSizeClass.self]) { (self: Self, _) in
             self.applyPanelHeight(animated: false)
         }
+    }
+
+    private func openApp(_ url: URL, _ done: @escaping @MainActor (Bool) -> Void) {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let application = current as? UIApplication {
+                application.open(url, options: [:]) { opened in done(opened) }
+                return
+            }
+            responder = current.next
+        }
+        done(false)
     }
 
     private func attachPanel() {
@@ -189,12 +204,16 @@ final class KeyboardViewController: UIInputViewController {
         disappearedAt = nil
         disappearFinished = false
         events.sessionDidStart.send()
+        TouchCalibration.prefetch()
         let config = KeyboardConfig.snapshot()
         Self.warmSuggestions(config, language: Self.activeLanguage(config))
         if config.keySize != appearance.keySize { appearance.keySize = config.keySize }
         if config.keyPreview != appearance.keyPreview { appearance.keyPreview = config.keyPreview }
-        guard config.fieldSize != appearance.fieldSize else { return }
+        guard config.fieldSize != appearance.fieldSize || config.keyDimensions != appearance.keyDimensions else {
+            return
+        }
         appearance.fieldSize = config.fieldSize
+        appearance.keyDimensions = config.keyDimensions
         applyPanelHeight(animated: false)
     }
 
@@ -210,6 +229,7 @@ final class KeyboardViewController: UIInputViewController {
         composeEnabled = config.compose
         appearance.fieldSize = config.fieldSize
         appearance.keySize = config.keySize
+        appearance.keyDimensions = config.keyDimensions
         appearance.keyPreview = config.keyPreview
         applyPanelHeight(animated: animated)
     }
@@ -219,7 +239,8 @@ final class KeyboardViewController: UIInputViewController {
     private func applyPanelHeight(animated: Bool) {
         guard let constraint = heightConstraint else { return }
         let target = KeyboardMetrics.panelHeight(compose: composeEnabled, suggestions: suggestionsEnabled,
-                                                 fieldSize: appearance.fieldSize, compact: compactLayout)
+                                                 fieldSize: appearance.fieldSize, keys: appearance.keyDimensions,
+                                                 compact: compactLayout)
         guard constraint.constant != target else { return }
         constraint.constant = target
         heightRetries = 0
@@ -306,6 +327,7 @@ final class KeyboardViewController: UIInputViewController {
         _ = TypingSession.sync()
         SuggestionEngine.shared.persist()
         PinyinEngine.shared.persist()
+        TouchCalibration.persist()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -327,18 +349,31 @@ extension KeyboardViewController: UIInputViewAudioFeedback {
 enum KeyKind { case normal, special, accent }
 
 enum KB {
-    static let keyH: CGFloat = 42
     static let glowHold: CFTimeInterval = 0.07
     static let glowFade: CFTimeInterval = 0.16
-    static let gap: CGFloat = 6
-    static let rowGap: CGFloat = 12
     static let compactKeyH: CGFloat = 32
     static let compactRowGap: CGFloat = 8
+    private static let maxKeyGapShare: CGFloat = 0.22
 
-    static func keyHeight(compact: Bool) -> CGFloat { compact ? compactKeyH : keyH }
-    static func rowSpacing(compact: Bool) -> CGFloat { compact ? compactRowGap : rowGap }
-    static func rowH(compact: Bool) -> CGFloat { keyHeight(compact: compact) + rowSpacing(compact: compact) }
-    static func rowsHeight(compact: Bool) -> CGFloat { rowH(compact: compact) * 4 }
+    static func keyHeight(_ keys: KeyboardConfig.KeyDimensions, compact: Bool) -> CGFloat {
+        compact ? compactKeyH : keys.keyHeight
+    }
+
+    static func rowSpacing(_ keys: KeyboardConfig.KeyDimensions, compact: Bool) -> CGFloat {
+        compact ? compactRowGap : keys.rowGap
+    }
+
+    static func rowH(_ keys: KeyboardConfig.KeyDimensions, compact: Bool) -> CGFloat {
+        keyHeight(keys, compact: compact) + rowSpacing(keys, compact: compact)
+    }
+
+    static func rowsHeight(_ keys: KeyboardConfig.KeyDimensions, compact: Bool) -> CGFloat {
+        rowH(keys, compact: compact) * 4
+    }
+
+    static func keyGap(_ keys: KeyboardConfig.KeyDimensions, cell: CGFloat) -> CGFloat {
+        min(keys.keyGap, max(KeyboardConfig.KeyDimensions.medium.keyGap, cell * maxKeyGapShare))
+    }
 
     static let accent = dyn(dark: UIColor(red: 0.46, green: 0.55, blue: 1, alpha: 1),
                             light: UIColor(red: 0.22, green: 0.30, blue: 0.80, alpha: 1))
@@ -397,11 +432,11 @@ enum KB {
     }
 }
 
-private struct DecryptedMessage { let name: String; let text: String; let date: Date }
+private struct DecryptedMessage { let name: String; let text: String; let at: TimeInterval }
 
 private struct RevealedText: Equatable { let name: String; let text: String }
 
-private enum KeyLayout { case english, russian, german, chinese, persian, portuguese, numbers, symbols }
+private enum KeyLayout { case english, russian, german, chinese, persian, portuguese, spanish, numbers, symbols }
 private enum ShiftState { case off, on, locked }
 private enum Special: Hashable { case shift, backspace, space, ret, digits, letters, symbols, lang, emoji, zwnj }
 private enum Cap: Hashable { case ch(String); case sp(Special) }
@@ -418,12 +453,13 @@ private struct KryptosKeyboardView: View {
     let composeHeightChanged: (Bool) -> Void
     let configChanged: (KeyboardConfig.Snapshot) -> Void
     let openLink: (URL) -> Void
+    let openApp: (URL, @escaping @MainActor (Bool) -> Void) -> Void
 
     @State private var profiles: [Profile] = []
     @State private var store: SharedSignalStore?
     @State private var loaded = false
     @State private var storageRetries = 0
-    @State private var selected: Contact?
+    @State private var selected: SharedSignalStore.Recipient?
     @State private var status: String?
     @State private var isError = false
     @State private var statusGen = 0
@@ -442,12 +478,12 @@ private struct KryptosKeyboardView: View {
     @State private var sounds = true
     @State private var compose = false
     @State private var composeToggleEnabled = true
-    @State private var shieldVisible = true
     @State private var autoDecrypt = true
     @State private var suggestionsOn = true
     @State private var autocorrectOn = true
     @State private var autoCapsOn = true
     @State private var emojiOn = true
+    @State private var filesOn = false
 
     @State private var pinyin = ""
     @State private var candidates: [PinyinCandidate] = []
@@ -477,30 +513,32 @@ private struct KryptosKeyboardView: View {
     @State private var purgeTokenKnown = false
     @State private var lockToken: String?
     @State private var lockTokenKnown = false
+    @State private var rosterToken: String?
+    @State private var rosterTokenKnown = false
     private let clipTimer = Timer.publish(every: 0.6, on: .main, in: .common).autoconnect()
     @State private var draft = ""
     @State private var caret = 0
     @State private var revealed: RevealedText?
     @State private var vibration = KeyboardConfig.Vibration.light
     @State private var feedback = UIImpactFeedbackGenerator(style: KeyboardConfig.Vibration.light.style)
-    @State private var cryptoUnlockedAt: Date?
+    @State private var cryptoUnlockedAt: TimeInterval?
     @State private var authInFlight = false
     @State private var locked = true
-    @State private var sessionEnd: Date?
-    @State private var lastLockCheck = Date.distantPast
+    @State private var sessionEnd: TimeInterval?
+    @State private var lastLockCheck = -TimeInterval.infinity
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Self.stackSpacing) {
             cryptoBar
             if stripOn && !showEmoji && appearance.availableHeight == nil {
                 if isChinese { pinyinBar } else { suggestionBar }
             }
             if showEmoji { emojiPanel } else { keyboard }
         }
-        .padding(.horizontal, 3)
+        .padding(.horizontal, Self.sidePadding)
         .padding(.top, 4)
-        .padding(.bottom, 2)
+        .padding(.bottom, Self.bottomPadding)
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .top) { if let status, revealed == nil { statusToast(status) } }
         .overlay { if let revealed { resultPanel(revealed) } }
@@ -528,7 +566,7 @@ private struct KryptosKeyboardView: View {
     private var composeFieldLimit: CGFloat? {
         guard let available = appearance.availableHeight else { return nil }
         let rest = KeyboardMetrics.panelHeight(compose: false, suggestions: false, fieldSize: appearance.fieldSize,
-                                               compact: compactLayout)
+                                               keys: appearance.keyDimensions, compact: compactLayout)
         return max(0, available - rest - KeyboardMetrics.barGap)
     }
 
@@ -541,7 +579,7 @@ private struct KryptosKeyboardView: View {
 
     private var panelTotalHeight: CGFloat {
         KeyboardMetrics.panelHeight(compose: compose, suggestions: stripOn, fieldSize: appearance.fieldSize,
-                                    compact: compactLayout)
+                                    keys: appearance.keyDimensions, compact: compactLayout)
     }
 
     private func resultPanel(_ reveal: RevealedText) -> some View {
@@ -615,9 +653,6 @@ private struct KryptosKeyboardView: View {
     private var cryptoBar: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
-                if shieldVisible {
-                    Image(systemName: "lock.shield.fill").foregroundStyle(KB.accent).font(.system(size: 15, weight: .semibold))
-                }
                 if composeToggleEnabled { composeToggleButton }
                 if let store {
                     if locked {
@@ -626,7 +661,7 @@ private struct KryptosKeyboardView: View {
                         cryptoButtons(store)
                     } else {
                         if !profiles.isEmpty { profileMenu(store) }
-                        if store.contacts.isEmpty {
+                        if store.recipients.isEmpty {
                             Text("No contacts in this profile").font(.system(size: 12)).foregroundStyle(KB.textSecondary).lineLimit(1)
                             Spacer(minLength: 0)
                         } else {
@@ -661,7 +696,8 @@ private struct KryptosKeyboardView: View {
     }
 
     private func cryptoButtons(_ store: SharedSignalStore) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: filesOn ? 8 : 12) {
+            if filesOn && !secureField { filesButton(store) }
             iconButton("lock.open.fill", accent: false) { withCryptoGate { decrypt(store) } }
                 .overlay(alignment: .topTrailing) {
                     if clipHint {
@@ -678,13 +714,13 @@ private struct KryptosKeyboardView: View {
     private func statusToast(_ text: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-            Text(text).lineLimit(2).multilineTextAlignment(.leading)
+            Text(text).multilineTextAlignment(.leading)
         }
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(isError ? Color.red : KB.accent)
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(Capsule().fill(KB.calloutFill))
-        .overlay(Capsule().strokeBorder(KB.stroke, lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(KB.calloutFill))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(KB.stroke, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
         .padding(.top, 52)
         .padding(.horizontal, 10)
@@ -713,15 +749,20 @@ private struct KryptosKeyboardView: View {
 
     private func contactMenu(_ store: SharedSignalStore) -> some View {
         Menu {
-            ForEach(store.contacts) { c in
-                Button(c.displayName) {
-                    selected = c
-                    KeyboardSelection.rememberContact(c.fingerprint, profileID: store.profile.id)
+            ForEach(store.recipients) { recipient in
+                Button {
+                    choose(recipient, in: store)
+                } label: {
+                    if recipient.group {
+                        Label(recipient.name, systemImage: "person.3")
+                    } else {
+                        Text(recipient.name)
+                    }
                 }
             }
         } label: {
             HStack(spacing: 4) {
-                Text(selected?.displayName ?? String(localized: "Contact")).lineLimit(1)
+                Text(selected?.name ?? String(localized: "Contact")).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
             }
             .font(.system(size: 14, weight: .medium)).foregroundStyle(KB.keyText)
@@ -789,6 +830,8 @@ private struct KryptosKeyboardView: View {
             compose = next
             KeyboardConfig.setCompose(next)
             composeHeightChanged(next)
+            updateAutoShift()
+            updateSuggestions()
             press()
         } label: {
             Image(systemName: "rectangle.and.pencil.and.ellipsis")
@@ -801,11 +844,36 @@ private struct KryptosKeyboardView: View {
         .accessibilityLabel(Text("Compose field"))
     }
 
+    private func filesButton(_ store: SharedSignalStore) -> some View {
+        Menu {
+            Button { withCryptoGate { sendFiles(store, gallery: true) } } label: { Label("Gallery", systemImage: "photo") }
+            Button { withCryptoGate { sendFiles(store, gallery: false) } } label: { Label("Files", systemImage: "doc") }
+        } label: {
+            Image(systemName: "paperclip").font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(KB.accent)
+                .frame(width: 40, height: 42)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(KB.accent.opacity(0.16)))
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel(Text("Files"))
+    }
+
+    private func sendFiles(_ store: SharedSignalStore, gallery: Bool) {
+        guard let selected else { return flash(String(localized: "Choose a contact first"), error: true) }
+        let request = FileRequest(profileID: store.profile.id, contact: selected.chat, gallery: gallery, date: Date())
+        guard let url = FileRequest.url, request.store() else {
+            return flash(String(localized: "Could not encrypt"), error: true)
+        }
+        openApp(url) { opened in
+            if !opened { flash(String(localized: "Could not encrypt"), error: true) }
+        }
+    }
+
     private func iconButton(_ icon: String, accent: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(accent ? Color.white : KB.accent)
-                .frame(width: 58, height: 42)
+                .frame(width: filesOn ? 50 : 58, height: 42)
                 .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(accent ? KB.accent : KB.accent.opacity(0.16)))
         }
@@ -817,10 +885,11 @@ private struct KryptosKeyboardView: View {
             shiftState: shift,
             languageCode: Self.code(for: letterLayout),
             langKeyLabel: nextLanguageLabel,
-            returnIcon: returnIcon,
+            returnIcon: compose ? "return" : returnIcon,
             spaceMovable: true,
             secureInput: secureField,
             compact: compactLayout,
+            keyDimensions: appearance.keyDimensions,
             labelScale: appearance.keySize.labelScale,
             keyPreview: appearance.keyPreview,
             onPressFeedback: { press() },
@@ -836,11 +905,19 @@ private struct KryptosKeyboardView: View {
                 updateSuggestions()
             },
             alternates: { alternates(for: $0) },
-            onAlternate: { replaceTyped(with: $0) },
-            prefersNeighbourChar: { prefersNeighbour($1, over: $0) }
+            contentInsets: UIEdgeInsets(top: Self.stackSpacing, left: Self.sidePadding,
+                                        bottom: Self.bottomPadding, right: Self.sidePadding),
+            learnTouches: learningAllowed && !secureField
         )
-        .frame(height: KB.rowsHeight(compact: compactLayout))
+        .frame(height: KB.rowsHeight(appearance.keyDimensions, compact: compactLayout)
+            + Self.stackSpacing + Self.bottomPadding)
+        .padding(EdgeInsets(top: -Self.stackSpacing, leading: -Self.sidePadding,
+                            bottom: -Self.bottomPadding, trailing: -Self.sidePadding))
     }
+
+    private static let stackSpacing: CGFloat = 6
+    private static let sidePadding: CGFloat = 3
+    private static let bottomPadding: CGFloat = 2
 
     private static let fullWidth: [String: String] = [
         ",": "\u{FF0C}", ".": "\u{3002}", "?": "\u{FF1F}", "!": "\u{FF01}",
@@ -1000,19 +1077,6 @@ private struct KryptosKeyboardView: View {
         suggestions = list
     }
 
-    private static let retargetPrefixLength = 3
-
-    private func prefersNeighbour(_ neighbour: String, over primary: String) -> Bool {
-        guard autocorrectOn, typingAidsAllowed, !isChinese,
-              layout != .numbers, layout != .symbols else { return false }
-        let prefix = wordContext().prefix
-        guard prefix.count >= Self.retargetPrefixLength else { return false }
-        let code = Self.code(for: letterLayout)
-        let engine = SuggestionEngine.shared
-        guard !engine.startsWord(prefix + primary, language: code) else { return false }
-        return engine.startsWord(prefix + neighbour, language: code)
-    }
-
     private func applySuggestion(_ word: String) {
         lastAutoFix = nil
         let ctx = wordContext()
@@ -1124,6 +1188,7 @@ private struct KryptosKeyboardView: View {
         recoverStorage()
         if TypingSession.sync() { dropWipedState() }
         dropWipedProfile()
+        reloadChangedRoster()
         dropPurgedPlaintext()
         dropLockedPlaintext()
         purgeStaleDecrypts()
@@ -1163,8 +1228,22 @@ private struct KryptosKeyboardView: View {
         refreshLockState(force: true)
     }
 
+    private func reloadChangedRoster() {
+        let token = RosterMarker.token()
+        guard rosterTokenKnown else {
+            rosterToken = token
+            rosterTokenKnown = true
+            return
+        }
+        guard token != rosterToken else { return }
+        rosterToken = token
+        guard let current = store?.profile.id else { return }
+        profiles = SharedSignalStore.profiles()
+        if let profile = profiles.first(where: { $0.id == current }) { select(profile: profile) }
+    }
+
     private func purgeStaleDecrypts() {
-        let fresh = decryptCache.filter { Self.withinTTL($0.value.date) }
+        let fresh = decryptCache.filter { Self.fresh($0.value.at) }
         if fresh.count != decryptCache.count { decryptCache = fresh }
     }
 
@@ -1279,6 +1358,7 @@ private struct KryptosKeyboardView: View {
         case .chinese: return letters("qwertyuiop", "asdfghjkl", "zxcvbnm")
         case .persian: return letters("ضصثقفغعهخحجچ", "شسیبلاتنمکگ", "ظطژزرذدپوآ")
         case .portuguese: return letters("qwertyuiop", "asdfghjkl", "zxcvbnm")
+        case .spanish: return letters("qwertyuiop", "asdfghjklñ", "zxcvbnm")
         case .numbers:
             return isPersian
                 ? symbols(["۱۲۳۴۵۶۷۸۹۰", "-/:؛()﷼&@\"", ".،؟!'ءئؤ"], mode: .symbols)
@@ -1346,6 +1426,17 @@ private struct KryptosKeyboardView: View {
             "n": ["n", "ñ"],
             "o": ["o", "ó", "õ", "ô", "º"],
             "u": ["u", "ú", "ü"]
+        ],
+        "es": [
+            "a": ["a", "á", "à", "ä", "â", "ª"],
+            "c": ["c", "ç"],
+            "e": ["e", "é", "è", "ë", "ê"],
+            "i": ["i", "í", "ï", "ì", "î"],
+            "n": ["n", "ñ"],
+            "o": ["o", "ó", "ò", "ö", "ô", "º"],
+            "u": ["u", "ú", "ü", "ù", "û"],
+            "?": ["?", "¿"],
+            "!": ["!", "¡"]
         ]
     ]
 
@@ -1354,14 +1445,6 @@ private struct KryptosKeyboardView: View {
         let lower = label.lowercased()
         guard let base = Self.letterAlternates[Self.code(for: letterLayout)]?[lower] else { return [] }
         return label == lower ? base : base.map { $0.uppercased() }
-    }
-
-    private func replaceTyped(with s: String) {
-        lastAutoFix = nil
-        backspaceDelete()
-        type(s)
-        updateAutoShift()
-        updateSuggestions()
     }
 
     private func insertChar(_ s: String) {
@@ -1518,7 +1601,9 @@ private struct KryptosKeyboardView: View {
         }
     }
 
-    private static func needsAutoCap(_ before: String, type: UITextAutocapitalizationType) -> Bool {
+    private static func needsAutoCap(_ typed: String, type: UITextAutocapitalizationType) -> Bool {
+        var before = Substring(typed)
+        while let last = before.last, last == "¿" || last == "¡" { before = before.dropLast() }
         switch type {
         case .none:
             return false
@@ -1625,6 +1710,7 @@ private struct KryptosKeyboardView: View {
         case .chinese: return "zh"
         case .persian: return "fa"
         case .portuguese: return "pt"
+        case .spanish: return "es"
         default: return "en"
         }
     }
@@ -1636,6 +1722,7 @@ private struct KryptosKeyboardView: View {
         case "zh": return .chinese
         case "fa": return .persian
         case "pt": return .portuguese
+        case "es": return .spanish
         default: return .english
         }
     }
@@ -1647,6 +1734,7 @@ private struct KryptosKeyboardView: View {
         case "zh": return "中文"
         case "fa": return "فارسی"
         case "pt": return "Português"
+        case "es": return "Español"
         default: return "English"
         }
     }
@@ -1666,6 +1754,7 @@ private struct KryptosKeyboardView: View {
         case "zh": return "中"
         case "fa": return "فا"
         case "pt": return "PT"
+        case "es": return "ES"
         default: return "EN"
         }
     }
@@ -1707,12 +1796,12 @@ private struct KryptosKeyboardView: View {
         sounds = c.sounds
         compose = c.compose
         composeToggleEnabled = c.composeToggle
-        shieldVisible = c.shield
         autoDecrypt = c.autoDecrypt
         suggestionsOn = c.suggestions
         autocorrectOn = c.autocorrect
         autoCapsOn = c.autoCaps
         emojiOn = c.emoji
+        filesOn = c.files
         if haptics { feedback.prepare() }
         profiles = SharedSignalStore.profiles()
         let savedID = KeyboardSelection.profileID()
@@ -1753,9 +1842,14 @@ private struct KryptosKeyboardView: View {
         return age >= 0 && age < ttl
     }
 
+    private static func fresh(_ stamp: TimeInterval, _ ttl: TimeInterval = cacheTTL) -> Bool {
+        let age = Monotonic.seconds - stamp
+        return age >= 0 && age < ttl
+    }
+
     private var cryptoUnlocked: Bool {
         guard let at = cryptoUnlockedAt else { return false }
-        return Self.withinTTL(at, Self.keyboardUnlockTTL)
+        return Self.fresh(at, Self.keyboardUnlockTTL)
     }
 
     private var cryptoLocked: Bool {
@@ -1773,15 +1867,15 @@ private struct KryptosKeyboardView: View {
         guard state.readable else { return true }
         guard state.appLock else { return false }
         if cryptoUnlocked { return false }
-        let now = Date()
+        let now = Monotonic.seconds
         if let end = sessionEnd, end > now { return false }
-        sessionEnd = LockSession.openUntil()
+        sessionEnd = LockSession.remaining().map { now + $0 }
         return sessionEnd == nil
     }
 
     private func refreshLockState(force: Bool = false) {
-        let now = Date()
-        guard force || now.timeIntervalSince(lastLockCheck) >= Self.lockCheckInterval else { return }
+        let now = Monotonic.seconds
+        guard force || now - lastLockCheck >= Self.lockCheckInterval else { return }
         lastLockCheck = now
         let next = lockedForDisplay()
         guard next != locked else { return }
@@ -1808,7 +1902,7 @@ private struct KryptosKeyboardView: View {
             defer { authInFlight = false }
             let reason = String(localized: "Unlock Kryptos")
             if (try? await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true {
-                cryptoUnlockedAt = Date()
+                cryptoUnlockedAt = Monotonic.seconds
                 refreshLockState(force: true)
                 action()
             } else {
@@ -1836,8 +1930,7 @@ private struct KryptosKeyboardView: View {
             }.value
             guard verdict.worthDecrypting, revealed == nil, !cryptoLocked,
                   UIPasteboard.general.changeCount == generation else { return }
-            reveal(clip, using: store, manual: false, stego: .some(verdict.stego),
-                   wireStego: .some(verdict.stego))
+            reveal(clip, using: store, manual: false, probe: verdict.probe)
             if UIPasteboard.general.changeCount != generation { revealed = nil; status = nil }
         }
     }
@@ -1847,24 +1940,25 @@ private struct KryptosKeyboardView: View {
     }
 
     private func cached(_ clip: String) -> DecryptedMessage? {
-        guard let hit = decryptCache[Self.cacheKey(clip)], Self.withinTTL(hit.date) else { return nil }
+        guard let hit = decryptCache[Self.cacheKey(clip)], Self.fresh(hit.at) else { return nil }
         return hit
     }
 
     private func reveal(_ clip: String, using store: SharedSignalStore, manual: Bool,
-                        stego: Data?? = nil, wireStego: Data?? = nil) {
+                        probe: SignalWire.Probe? = nil) {
         if let hit = cached(clip) {
             status = nil
             revealed = RevealedText(name: hit.name, text: hit.text)
             return
         }
         decryptCache[Self.cacheKey(clip)] = nil
-        if let result = store.decryptFromAnyContact(clip, stego: stego, wireStego: wireStego) {
-            cache(clip, name: result.contact.displayName, text: result.text)
-            status = nil
-            revealed = RevealedText(name: result.contact.displayName, text: result.text)
+        if let opened = store.open(clip, probe: probe) {
+            show(opened, from: clip, in: store)
         } else if manual {
-            flash(String(localized: "Could not decrypt — different profile/contact, or the message is damaged"), error: true)
+            flash(String(localized: """
+            Could not decrypt — different profile/contact, or the message is damaged. Also update Kryptos if it has \
+            not been updated, new and old versions are not compatible, all users must update to the latest version.
+            """), error: true)
         }
     }
 
@@ -1875,13 +1969,12 @@ private struct KryptosKeyboardView: View {
     private static let autoFixUndoWindow: TimeInterval = 15
 
     private func cache(_ clip: String, name: String, text: String) {
-        let now = Date()
-        decryptCache = decryptCache.filter { Self.withinTTL($0.value.date) }
+        decryptCache = decryptCache.filter { Self.fresh($0.value.at) }
         while decryptCache.count >= Self.cacheLimit {
-            guard let oldest = decryptCache.min(by: { $0.value.date < $1.value.date })?.key else { break }
+            guard let oldest = decryptCache.min(by: { $0.value.at < $1.value.at })?.key else { break }
             decryptCache.removeValue(forKey: oldest)
         }
-        decryptCache[Self.cacheKey(clip)] = DecryptedMessage(name: name, text: text, date: now)
+        decryptCache[Self.cacheKey(clip)] = DecryptedMessage(name: name, text: text, at: Monotonic.seconds)
     }
 
     private func dropPurgedPlaintext() {
@@ -1935,7 +2028,8 @@ private struct KryptosKeyboardView: View {
         if remember, store != nil { KeyboardSelection.rememberProfile(profile.id) }
         if let store {
             let saved = KeyboardSelection.contactFingerprint(profileID: profile.id)
-            selected = store.contacts.first { $0.fingerprint == saved } ?? store.contacts.first
+            let recipients = store.recipients
+            selected = recipients.first { $0.chat == saved } ?? recipients.first
         } else {
             selected = nil
         }
@@ -1950,13 +2044,13 @@ private struct KryptosKeyboardView: View {
                 return flash(String(localized: "Enter some text."), error: true)
             }
             do {
-                let cipher = try store.encrypt(draft, to: selected.fingerprint)
+                let cipher = try store.encrypt(draft, to: selected.chat)
                 forgetWhatWasTypedForThisMessage()
                 proxy.insertText(cipher)
                 clearDraft()
-                flash(String(localized: "Encrypted for \(selected.displayName)"), error: false)
+                flash(String(localized: "Encrypted for \(selected.name)"), error: false)
             } catch {
-                flash(String(localized: "Could not encrypt"), error: true)
+                flash(encryptFailure(error), error: true)
             }
             return
         }
@@ -1972,14 +2066,18 @@ private struct KryptosKeyboardView: View {
             return flash(String(localized: "Enter some text."), error: true)
         }
         do {
-            let cipher = try store.encrypt(text, to: selected.fingerprint)
+            let cipher = try store.encrypt(text, to: selected.chat)
             forgetWhatWasTypedForThisMessage()
             proxy.insertText(cipher)
-            flash(String(localized: "Encrypted for \(selected.displayName)"), error: false)
+            flash(String(localized: "Encrypted for \(selected.name)"), error: false)
         } catch {
             proxy.insertText(text)
-            flash(String(localized: "Could not encrypt"), error: true)
+            flash(encryptFailure(error), error: true)
         }
+    }
+
+    private func encryptFailure(_ error: Error) -> String {
+        (error as? SignalServiceError)?.errorDescription ?? String(localized: "Could not encrypt")
     }
 
     private func forgetWhatWasTypedForThisMessage() {
@@ -2000,7 +2098,10 @@ private struct KryptosKeyboardView: View {
                 && clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             flash(empty
                   ? String(localized: "No message — paste it into the field or copy it")
-                  : String(localized: "Could not decrypt — check the profile and contact"), error: true)
+                  : String(localized: """
+                  Could not decrypt — check the profile and contact. Also update Kryptos if it has not been updated, \
+                  new and old versions are not compatible, all users must update to the latest version.
+                  """), error: true)
         }
     }
 
@@ -2016,16 +2117,30 @@ private struct KryptosKeyboardView: View {
     /// thread that draws the keyboard.
     private func showDecrypted(from source: String, using store: SharedSignalStore) async -> Bool {
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        let probe = await Task.detached(priority: .userInitiated) { () -> (cache: Data?, wire: Data?) in
-            let cache = DecryptCacheKey.stegoPayload(source)
-            return (cache, cache ?? SignalWire.stegoPayload(source))
-        }.value
-        guard let result = store.decryptFromAnyContact(source, stego: .some(probe.cache),
-                                                       wireStego: .some(probe.wire)) else { return false }
-        cache(source, name: result.contact.displayName, text: result.text)
-        status = nil
-        revealed = RevealedText(name: result.contact.displayName, text: result.text)
+        let probe = await Task.detached(priority: .userInitiated) { SignalWire.Probe(source) }.value
+        guard let opened = store.open(source, probe: probe) else { return false }
+        show(opened, from: source, in: store)
         return true
+    }
+
+    private func show(_ opened: SharedSignalStore.Opened, from source: String, in store: SharedSignalStore) {
+        switch opened {
+        case .text(let chat, let title, let text, let mine):
+            cache(source, name: title, text: text)
+            status = nil
+            revealed = RevealedText(name: title, text: text)
+            guard !mine, ChatID.groupOf(chat) != nil,
+                  let recipient = store.recipients.first(where: { $0.chat == chat }) else { return }
+            choose(recipient, in: store)
+        case .event:
+            select(profile: store.profile)
+            flash(String(localized: "Group updated"), error: false)
+        }
+    }
+
+    private func choose(_ recipient: SharedSignalStore.Recipient, in store: SharedSignalStore) {
+        selected = recipient
+        KeyboardSelection.rememberContact(recipient.chat, profileID: store.profile.id)
     }
 
     private func flash(_ message: String, error: Bool) {
@@ -2033,10 +2148,16 @@ private struct KryptosKeyboardView: View {
         isError = error
         statusGen += 1
         let gen = statusGen
+        let shown = Self.flashNanoseconds(message)
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: shown)
             if statusGen == gen { status = nil }
         }
+    }
+
+    private static func flashNanoseconds(_ message: String) -> UInt64 {
+        let units = message.unicodeScalars.reduce(0) { $0 + ($1.properties.isIdeographic ? 3 : 1) }
+        return UInt64(max(3_000, units * 55)) * 1_000_000
     }
 
     private func fullText() -> String {
@@ -2245,6 +2366,7 @@ private struct KeyGridRepresentable: UIViewRepresentable {
     let spaceMovable: Bool
     let secureInput: Bool
     let compact: Bool
+    let keyDimensions: KeyboardConfig.KeyDimensions
     let labelScale: CGFloat
     let keyPreview: Bool
     let onPressFeedback: () -> Void
@@ -2257,8 +2379,8 @@ private struct KeyGridRepresentable: UIViewRepresentable {
     let onCaretMoveVertical: (Int) -> Void
     let onCaretMoveEnded: () -> Void
     let alternates: (String) -> [String]
-    let onAlternate: (String) -> Void
-    let prefersNeighbourChar: (String, String) -> Bool
+    let contentInsets: UIEdgeInsets
+    let learnTouches: Bool
 
     func makeUIView(context: Context) -> KeyGridView {
         let v = KeyGridView()
@@ -2281,11 +2403,10 @@ private struct KeyGridRepresentable: UIViewRepresentable {
         v.onCaretMoveVertical = onCaretMoveVertical
         v.onCaretMoveEnded = onCaretMoveEnded
         v.alternates = alternates
-        v.onAlternate = onAlternate
-        v.prefersNeighbourChar = prefersNeighbourChar
         v.configure(rows: rows, shiftState: shiftState, languageCode: languageCode, langKeyLabel: langKeyLabel,
                     returnIcon: returnIcon, spaceMovable: spaceMovable, secureInput: secureInput,
-                    compact: compact, labelScale: labelScale, keyPreview: keyPreview)
+                    compact: compact, keyDimensions: keyDimensions, labelScale: labelScale,
+                    keyPreview: keyPreview, contentInsets: contentInsets, learnTouches: learnTouches)
     }
 }
 
@@ -2293,6 +2414,7 @@ private struct GridKey {
     let rect: CGRect
     let visibleRect: CGRect
     let cap: Cap
+    let row: Int
 }
 
 private struct KeyGlow {
@@ -2310,7 +2432,11 @@ private final class KeyTouch {
     var lastX: CGFloat = 0
     var startY: CGFloat = 0
     var lastY: CGFloat = 0
+    var downX: CGFloat = 0
+    var downY: CGFloat = 0
     var moved = false
+    var committed = false
+    var slid = false
     var initialTimer: Timer?
     init(id: Int, origin: Origin, cellIndex: Int) { self.id = id; self.origin = origin; self.cellIndex = cellIndex }
     func stopTimers() { initialTimer?.invalidate(); initialTimer = nil }
@@ -2326,13 +2452,18 @@ private final class KeyGridView: UIView {
     private var secureInput = false
     private var keys: [GridKey] = []
     private var compact = false
+    private var keyDimensions = KeyboardConfig.KeyDimensions.medium
     private var labelScale: CGFloat = 1
     private var keyPreview = true
 
-    private var keyH: CGFloat { KB.keyHeight(compact: compact) }
-    private var rowGap: CGFloat { KB.rowSpacing(compact: compact) }
+    private var contentInsets = UIEdgeInsets.zero
+    private var learnTouches = false
+    private var faceTops: [CGFloat] = []
+    private var rowRanges: [Range<Int>] = []
+    private var rowShifts: [CGFloat] = []
 
-    private let touchYBias: CGFloat = 5
+    private var keyH: CGFloat { KB.keyHeight(keyDimensions, compact: compact) }
+    private var rowGap: CGFloat { KB.rowSpacing(keyDimensions, compact: compact) }
 
     private var active: [ObjectIdentifier: KeyTouch] = [:]
     private var backspaceRepeat: Task<Void, Never>?
@@ -2389,8 +2520,6 @@ private final class KeyGridView: UIView {
     var onCaretMoveVertical: (Int) -> Void = { _ in }
     var onCaretMoveEnded: () -> Void = {}
     var alternates: (String) -> [String] = { _ in [] }
-    var onAlternate: (String) -> Void = { _ in }
-    var prefersNeighbourChar: (String, String) -> Bool = { _, _ in false }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2413,8 +2542,10 @@ private final class KeyGridView: UIView {
 
     func configure(rows: [[Cap]], shiftState: ShiftState, languageCode: String, langKeyLabel: String,
                    returnIcon: String, spaceMovable: Bool, secureInput: Bool, compact: Bool,
-                   labelScale: CGFloat, keyPreview: Bool) {
+                   keyDimensions: KeyboardConfig.KeyDimensions, labelScale: CGFloat, keyPreview: Bool,
+                   contentInsets: UIEdgeInsets, learnTouches: Bool) {
         self.spaceMovable = spaceMovable
+        self.learnTouches = learnTouches
         if labelScale != self.labelScale {
             self.labelScale = labelScale
             setNeedsDisplay()
@@ -2426,8 +2557,10 @@ private final class KeyGridView: UIView {
                 updatePopup()
             }
         }
-        if compact != self.compact {
+        if compact != self.compact || keyDimensions != self.keyDimensions || contentInsets != self.contentInsets {
             self.compact = compact
+            self.keyDimensions = keyDimensions
+            self.contentInsets = contentInsets
             rebuildGeometry()
             updatePopup()
             setNeedsDisplay()
@@ -2465,7 +2598,7 @@ private final class KeyGridView: UIView {
         for row in rows {
             for cap in row {
                 guard i < keys.count else { return }
-                keys[i] = GridKey(rect: keys[i].rect, visibleRect: keys[i].visibleRect, cap: cap)
+                keys[i] = GridKey(rect: keys[i].rect, visibleRect: keys[i].visibleRect, cap: cap, row: keys[i].row)
                 i += 1
             }
         }
@@ -2495,33 +2628,44 @@ private final class KeyGridView: UIView {
 
     private func rebuildGeometry() {
         keys.removeAll(keepingCapacity: true)
-        guard bounds.width > 2, rows.count == 4 else { return }
-        let inner = bounds.width - 2
-        let left: CGFloat = 1
+        rowRanges.removeAll(keepingCapacity: true)
+        faceTops.removeAll(keepingCapacity: true)
+        let inner = bounds.width - contentInsets.left - contentInsets.right - 2
+        guard inner > 0, rows.count == 4 else { return }
+        let left = contentInsets.left + 1
         let rowH = keyH + rowGap
         let cols = rows[0].count
         let letterW = inner / CGFloat(max(cols, 1))
+        let keyGap = KB.keyGap(keyDimensions, cell: letterW)
+        faceTops = (0 ..< 4).map { contentInsets.top + CGFloat($0) * rowH + rowGap / 2 }
         for r in 0 ..< 4 {
             let caps = rows[r]
             let widths = (r == 3) ? bottomWidths(caps, inner: inner, cols: cols)
                                   : cellWidths(caps, inner: inner, cols: cols)
             let centered = r != 3 && caps.count < cols && caps.allSatisfy(isCharCap)
             var x = left
-            let y = CGFloat(r) * rowH
+            let y = contentInsets.top + CGFloat(r) * rowH
+            let zoneTop = r == 0 ? 0 : faceTops[r]
+            let zoneBottom = r == 3 ? bounds.height : faceTops[r + 1]
+            let start = keys.count
             for (i, cap) in caps.enumerated() {
                 let w = i < widths.count ? widths[i] : letterW
-                let cell = CGRect(x: x, y: y, width: w, height: rowH)
-                var visible = cell.insetBy(dx: KB.gap / 2, dy: rowGap / 2)
+                let slot = CGRect(x: x, y: y, width: w, height: rowH)
+                var visible = slot.insetBy(dx: keyGap / 2, dy: rowGap / 2)
                 if centered, i == 0 {
-                    visible = CGRect(x: cell.maxX - letterW + KB.gap / 2, y: visible.minY,
-                                     width: letterW - KB.gap, height: visible.height)
+                    visible = CGRect(x: slot.maxX - letterW + keyGap / 2, y: visible.minY,
+                                     width: letterW - keyGap, height: visible.height)
                 } else if centered, i == caps.count - 1 {
-                    visible = CGRect(x: cell.minX + KB.gap / 2, y: visible.minY,
-                                     width: letterW - KB.gap, height: visible.height)
+                    visible = CGRect(x: slot.minX + keyGap / 2, y: visible.minY,
+                                     width: letterW - keyGap, height: visible.height)
                 }
-                keys.append(GridKey(rect: cell, visibleRect: visible, cap: cap))
+                let zoneLeft = i == 0 ? 0 : x
+                let zoneRight = i == caps.count - 1 ? bounds.width : x + w
+                let zone = CGRect(x: zoneLeft, y: zoneTop, width: zoneRight - zoneLeft, height: zoneBottom - zoneTop)
+                keys.append(GridKey(rect: zone, visibleRect: visible, cap: cap, row: r))
                 x += w
             }
+            rowRanges.append(start ..< keys.count)
         }
     }
 
@@ -2581,45 +2725,87 @@ private final class KeyGridView: UIView {
         switch c { case .ch: return .normal; case .sp(.ret): return .accent; case .sp: return .special }
     }
 
-    private func cellIndex(at rawPoint: CGPoint) -> Int? {
-        guard !keys.isEmpty else { return nil }
-        let p = CGPoint(x: rawPoint.x, y: rawPoint.y - touchYBias)
-        for (i, key) in keys.enumerated() where key.rect.contains(p) { return i }
-        return nearestIndex(at: p) { _ in true }
+    private func cellIndex(at p: CGPoint) -> Int? {
+        guard let r = KeyZones.rowAt(p.y, faceTops: faceTops, shifts: rowShifts), r < rowRanges.count else { return nil }
+        let range = rowRanges[r]
+        if let i = range.first(where: { p.x >= keys[$0].rect.minX && p.x < keys[$0].rect.maxX }) { return i }
+        return range.min { abs(keys[$0].visibleRect.midX - p.x) < abs(keys[$1].visibleRect.midX - p.x) }
     }
 
-    private static let neighbourReach: CGFloat = 0.6
     private static let charDriftLimit: CGFloat = 12
 
-    private func retargetedCharIndex(_ index: Int, at rawPoint: CGPoint) -> Int {
-        guard !secureInput, case .ch(let primary) = keys[index].cap else { return index }
-        let rect = keys[index].rect
-        guard rect.width > 1 else { return index }
-        let offset = rawPoint.x - rect.midX
-        guard abs(offset) >= rect.width / 2 * Self.neighbourReach else { return index }
-        let neighbour = offset < 0 ? index - 1 : index + 1
-        guard keys.indices.contains(neighbour), case .ch(let alternative) = keys[neighbour].cap,
-              abs(keys[neighbour].rect.midY - rect.midY) < 1,
-              prefersNeighbourChar(primary, alternative) else { return index }
-        return neighbour
+    private func refreshShifts() {
+        guard !compact, let offsets = TouchCalibration.current() else {
+            rowShifts = []
+            return
+        }
+        rowShifts = (0 ..< 3).map {
+            CGFloat(offsets.shift(upperRow: $0, rowGap: Double(rowGap), keyHeight: Double(keyH)))
+        }
     }
 
-    private func nearestIndex(at p: CGPoint, where predicate: (GridKey) -> Bool) -> Int? {
-        var best: Int?
-        var bestD = CGFloat.greatestFiniteMagnitude
-        for (i, key) in keys.enumerated() where predicate(key) {
-            let dx = p.x - key.rect.midX, dy = p.y - key.rect.midY
-            let d = dx * dx + dy * dy
-            if d < bestD { bestD = d; best = i }
+    private func learn(_ info: KeyTouch) {
+        guard learnTouches, !compact, keys.indices.contains(info.cellIndex) else { return }
+        let key = keys[info.cellIndex]
+        guard info.slid || key.visibleRect.contains(CGPoint(x: info.downX, y: info.downY)) else { return }
+        TouchCalibration.record(row: key.row, error: Double(info.downY - key.visibleRect.midY),
+                                pitch: Double(keyH + rowGap))
+    }
+
+    private func commit(_ info: KeyTouch) {
+        info.committed = true
+        info.stopTimers()
+        guard keys.indices.contains(info.cellIndex), case .ch(let s) = keys[info.cellIndex].cap else { return }
+        learn(info)
+        onChar(s)
+    }
+
+    private func flushPending() {
+        guard altTouchID == nil else { return }
+        for info in active.values.sorted(by: { $0.id < $1.id }) where info.origin == .char && !info.committed {
+            commit(info)
         }
-        return best
+    }
+
+    private func scheduleAlternates(for info: KeyTouch, index: Int, char: String) {
+        info.stopTimers()
+        let options = secureInput ? [] : alternates(char)
+        guard options.count > 1 else { return }
+        let touchID = info.id
+        info.initialTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let live = self.touch(id: touchID), !live.moved, !live.committed,
+                      live.cellIndex == index else { return }
+                self.openAlternates(for: touchID, index: index, options: options)
+                self.setNeedsDisplay()
+            }
+        }
+    }
+
+    private func retarget(_ info: KeyTouch, to p: CGPoint) -> Bool {
+        guard let idx = cellIndex(at: p), idx != info.cellIndex, keys.indices.contains(info.cellIndex),
+              case .ch(let s) = keys[idx].cap,
+              KeyZones.distanceOutside(keys[info.cellIndex].rect, p) >= KeyZones.hysteresis else { return false }
+        let previous = info.cellIndex
+        info.cellIndex = idx
+        info.startX = p.x
+        info.startY = p.y
+        info.moved = false
+        info.slid = true
+        if !active.values.contains(where: { $0 !== info && $0.cellIndex == previous }) { endGlow(previous) }
+        beginGlow(idx)
+        onPressFeedback()
+        if !secureInput, keyPreview { popupChar = (idx, s) }
+        scheduleAlternates(for: info, index: idx, char: s)
+        return true
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        refreshShifts()
         for t in touches {
+            flushPending()
             let p = t.location(in: self)
-            guard let hit = cellIndex(at: p) else { continue }
-            let idx = retargetedCharIndex(hit, at: p)
+            guard let idx = cellIndex(at: p) else { continue }
             let cap = keys[idx].cap
             touchSeq &+= 1
             let touchID = touchSeq
@@ -2629,18 +2815,8 @@ private final class KeyGridView: UIView {
                 info = KeyTouch(id: touchID, origin: .char, cellIndex: idx)
                 info.startX = p.x; info.startY = p.y
                 onPressFeedback()
-                onChar(s)
                 if !secureInput, keyPreview { popupChar = (idx, s) }
-                let options = secureInput ? [] : alternates(s)
-                if options.count > 1 {
-                    info.initialTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
-                        MainActor.assumeIsolated {
-                            guard let self, let live = self.touch(id: touchID), !live.moved else { return }
-                            self.openAlternates(for: touchID, index: idx, options: options)
-                            self.setNeedsDisplay()
-                        }
-                    }
-                }
+                scheduleAlternates(for: info, index: idx, char: s)
             case .sp(.backspace):
                 info = KeyTouch(id: touchID, origin: .backspace, cellIndex: idx)
                 onBackspaceFirst()
@@ -2664,6 +2840,8 @@ private final class KeyGridView: UIView {
                 info = KeyTouch(id: touchID, origin: .special, cellIndex: idx)
                 onPressFeedback()
             }
+            info.downX = p.x
+            info.downY = p.y
             beginGlow(idx)
             active[ObjectIdentifier(t)] = info
         }
@@ -2681,10 +2859,12 @@ private final class KeyGridView: UIView {
                 if altTouchID == info.id {
                     moveAlternates(to: p.x)
                     changed = true
-                } else if !info.moved,
-                          hypot(p.x - info.startX, p.y - info.startY) > Self.charDriftLimit {
-                    info.moved = true
-                    info.stopTimers()
+                } else {
+                    if !info.moved, hypot(p.x - info.startX, p.y - info.startY) > Self.charDriftLimit {
+                        info.moved = true
+                        info.stopTimers()
+                    }
+                    if !info.committed, retarget(info, to: p) { changed = true }
                 }
             case .space:
                 guard spaceMovable else { break }
@@ -2732,9 +2912,12 @@ private final class KeyGridView: UIView {
         if !cancelled {
             switch info.origin {
             case .char:
-                break
+                if altTouchID != info.id, !info.committed { commit(info) }
             case .space:
-                if !info.moved { onSpaceTap() }
+                if !info.moved {
+                    onSpaceTap()
+                    learn(info)
+                }
             case .special:
                 let p = t.location(in: self)
                 if let idx = cellIndex(at: p), idx == info.cellIndex, case .sp(let sp) = keys[idx].cap {
@@ -2990,8 +3173,8 @@ private final class KeyGridView: UIView {
         altOptions = []
         altTouchID = nil
         altView.isHidden = true
-        guard commit, chosen > 0, chosen < options.count else { return }
-        onAlternate(options[chosen])
+        guard commit, options.indices.contains(chosen) else { return }
+        onChar(options[chosen])
     }
 
     private func hidePopup() {

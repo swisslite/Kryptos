@@ -10,4 +10,4 @@ Nada se conecta à internet: o aplicativo não tem nenhum código de rede. O Kry
 
 O acesso ao aplicativo pode ser protegido por biometria ou por um código. Há também a senha de pânico: digitada no mesmo campo, ela apaga para sempre tudo o que está guardado. A área de transferência é limpa sozinha, as mensagens podem sumir depois de um tempo e dá para bloquear as capturas de tela e a prévia do aplicativo na lista de recentes. Todas as suas chaves também podem ser exportadas para um único arquivo protegido por senha, para levar ao celular novo.
 
-Também estão incluídos: temas claro e escuro, vários idiomas de interface, um guia passo a passo com respostas para as dúvidas mais comuns, emojis e correção automática totalmente offline para inglês, russo, alemão, persa e português, além da digitação em pinyin para o chinês.
+Também estão incluídos: temas claro e escuro, vários idiomas de interface, um guia passo a passo com respostas para as dúvidas mais comuns, emojis e correção automática totalmente offline para inglês, russo, alemão, persa, português e espanhol, além da digitação em pinyin para o chinês.

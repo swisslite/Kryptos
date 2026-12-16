@@ -17,6 +17,7 @@ public enum Kryptos {
     }
 
     public static func containsMessage(_ text: String) -> Bool {
-        WireFormat.isToken(text)
+        guard WireFormat.isToken(text), let raw = WireFormat.tokenBytes(text) else { return false }
+        return PasswordCipher.isSealed(raw)
     }
 }

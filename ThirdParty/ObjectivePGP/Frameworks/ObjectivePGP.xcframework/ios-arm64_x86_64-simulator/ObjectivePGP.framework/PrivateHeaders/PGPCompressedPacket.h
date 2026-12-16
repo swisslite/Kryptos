@@ -17,6 +17,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (instancetype)initWithData:(NSData *)data type:(PGPCompressionAlgorithm)type;
 
++ (void)performNested:(void (NS_NOESCAPE ^)(void))block;
+
 @end
 
 NS_ASSUME_NONNULL_END

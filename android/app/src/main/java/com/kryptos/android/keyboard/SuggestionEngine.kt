@@ -253,6 +253,7 @@ object SuggestionEngine {
     private val DE_ROWS = listOf("qwertzuiopü", "asdfghjklöä", "yxcvbnmß")
     private val FA_ROWS = listOf("ضصثقفغعهخحجچ", "شسیبلاتنمکگ", "ظطژزرذدپوآ")
     private val PT_ROWS = EN_ROWS
+    private val ES_ROWS = listOf("qwertyuiop", "asdfghjklñ", "zxcvbnm")
 
     private fun buildConfusable(groups: List<String>): Set<String> {
         val out = HashSet<String>()
@@ -285,20 +286,26 @@ object SuggestionEngine {
     private val DE_NEIGHBORS = buildNeighbors(DE_ROWS)
     private val FA_NEIGHBORS = buildNeighbors(FA_ROWS)
     private val PT_NEIGHBORS = buildNeighbors(PT_ROWS)
+    private val ES_NEIGHBORS = buildNeighbors(ES_ROWS)
 
     private val RU_CONFUSABLE = setOf("еи", "ие", "ао", "оа", "ея", "яе", "ьъ", "ъь")
     private val FA_CONFUSABLE = buildConfusable(listOf("سصث", "زذضظ", "تط", "هح", "قغ", "اآ", "یئ", "وؤ"))
     private val DE_CONFUSABLE = setOf("äa", "aä", "öo", "oö", "üu", "uü", "ßs", "sß", "ei", "ie")
     private val PT_CONFUSABLE = buildConfusable(listOf("aáàâã", "eéê", "ií", "oóôõ", "uú", "cç", "sç", "sz", "gj"))
+    private val ES_ACCENTS = buildConfusable(listOf("aá", "eé", "ií", "oó", "uúü", "nñ"))
+    private val ES_MARKED = mapOf('a' to "á", 'e' to "é", 'i' to "í", 'o' to "ó", 'u' to "úü", 'n' to "ñ")
+    private val ES_CONFUSABLE = buildConfusable(listOf("bv", "szc", "gj"))
     private const val EN_VOWELS = "aeiou"
     private const val DE_VOWELS = "aeiouäöü"
     private const val PT_VOWELS = "aeiouáàâãéêíóôõú"
+    private const val ES_VOWELS = "aeiouáéíóúü"
 
     private val FA_ALPHABET = "آابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیءئؤ".toCharArray()
     private val RU_ALPHABET = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя".toCharArray()
     private val EN_ALPHABET = "abcdefghijklmnopqrstuvwxyz".toCharArray()
     private val DE_ALPHABET = "abcdefghijklmnopqrstuvwxyzäöüß".toCharArray()
     private val PT_ALPHABET = "abcdefghijklmnopqrstuvwxyzáàâãçéêíóôõú".toCharArray()
+    private val ES_ALPHABET = "abcdefghijklmnopqrstuvwxyzáéíóúüñ".toCharArray()
 
     private const val START_TOKEN = "^"
     private val RU_COMMON = listOf("привет", "да", "нет", "спасибо", "как", "хорошо", "я", "что")
@@ -306,14 +313,16 @@ object SuggestionEngine {
     private val DE_COMMON = listOf("hallo", "ja", "nein", "danke", "wie", "gut", "ich", "das")
     private val FA_COMMON = listOf("سلام", "بله", "نه", "ممنون", "چطوری", "خوبم", "من", "که")
     private val PT_COMMON = listOf("oi", "sim", "não", "obrigado", "como", "bom", "eu", "que")
+    private val ES_COMMON = listOf("hola", "sí", "no", "gracias", "cómo", "bien", "yo", "que")
 
-val SUPPORTED_LANGUAGES = setOf("en", "ru", "de", "fa", "pt")
+val SUPPORTED_LANGUAGES = setOf("en", "ru", "de", "fa", "pt", "es")
 
     private fun alphabetOf(code: String) = when (code) {
         "ru" -> RU_ALPHABET
         "de" -> DE_ALPHABET
         "fa" -> FA_ALPHABET
         "pt" -> PT_ALPHABET
+        "es" -> ES_ALPHABET
         else -> EN_ALPHABET
     }
 
@@ -322,6 +331,7 @@ val SUPPORTED_LANGUAGES = setOf("en", "ru", "de", "fa", "pt")
         "de" -> DE_NEIGHBORS
         "fa" -> FA_NEIGHBORS
         "pt" -> PT_NEIGHBORS
+        "es" -> ES_NEIGHBORS
         else -> EN_NEIGHBORS
     }
 
@@ -330,6 +340,7 @@ val SUPPORTED_LANGUAGES = setOf("en", "ru", "de", "fa", "pt")
         "de" -> DE_COMMON
         "fa" -> FA_COMMON
         "pt" -> PT_COMMON
+        "es" -> ES_COMMON
         else -> EN_COMMON
     }
 
@@ -338,6 +349,7 @@ val SUPPORTED_LANGUAGES = setOf("en", "ru", "de", "fa", "pt")
         "de" -> DE_CONFUSABLE
         "fa" -> FA_CONFUSABLE
         "pt" -> PT_CONFUSABLE
+        "es" -> ES_CONFUSABLE
         else -> emptySet()
     }
 
@@ -345,6 +357,7 @@ val SUPPORTED_LANGUAGES = setOf("en", "ru", "de", "fa", "pt")
         "ru", "fa" -> ""
         "de" -> DE_VOWELS
         "pt" -> PT_VOWELS
+        "es" -> ES_VOWELS
         else -> EN_VOWELS
     }
 
@@ -640,6 +653,7 @@ private fun isLatin(code: String) = code != "ru" && code != "fa"
 
     private const val SUB_ADJACENT = -1.1
     private const val SUB_YO = -0.4
+    private const val SUB_ES_ACCENT = -0.2
     private const val SUB_RU_CONFUSE = -0.9
     private const val SUB_EN_VOWEL = -1.3
     private const val SUB_OTHER = -2.6
@@ -679,6 +693,7 @@ private fun isLatin(code: String) = code != "ru" && code != "fa"
 
     private fun subAdjust(orig: Char, a: Char, lang: Lang): Double = when {
         (orig == 'е' && a == 'ё') || (orig == 'ё' && a == 'е') -> SUB_YO
+        lang.code == "es" && "$orig$a" in ES_ACCENTS -> SUB_ES_ACCENT
         "$orig$a" in confusableOf(lang.code) -> SUB_RU_CONFUSE
         lang.neighbors[orig]?.contains(a) == true -> SUB_ADJACENT
         orig in vowelsOf(lang.code) && a in vowelsOf(lang.code) -> SUB_EN_VOWEL
@@ -1034,6 +1049,9 @@ private fun isLatin(code: String) = code != "ru" && code != "fa"
         val typedRank = lang.dict.rank[folded]
         val inVocab = typedRank != null
         if (!inVocab && lang.lex?.contains(folded) == true) return null
+        if (!inVocab && lang.code == "es" && !splitsIntoKnownPair(folded, lang)) {
+            accentTwin(folded, lang)?.let { return matchCase(word, lang.dict.display(it)) }
+        }
         if (inVocab && (typedRank < AC_RARE_RANK || folded.length < 4 || personalUses > 0)) return null
 
         val typedBase = if (inVocab) base(folded, lang, prevNorm) else OOV_LM
@@ -1079,7 +1097,8 @@ private fun isLatin(code: String) = code != "ru" && code != "fa"
             }
         }
         if (deep) {
-            for (i in 1 until folded.length) {
+            val splits = if (inVocab && lang.code == "es") 1 else folded.length
+            for (i in 1 until splits) {
                 val l = folded.substring(0, i)
                 val r = folded.substring(i)
                 val lLm = lm(l, lang.dict) ?: continue
@@ -1135,6 +1154,37 @@ private fun isLatin(code: String) = code != "ru" && code != "fa"
         }
         if (!b.contextual && second > b.score - AC_NEAR_TIE) return null
         return matchCase(word, lang.dict.display(b.word))
+    }
+
+    private fun splitsIntoKnownPair(word: String, lang: Lang): Boolean {
+        for (i in 1 until word.length) {
+            val pair = "${word.substring(0, i)} ${word.substring(i)}"
+            if (lang.bigrams?.rank?.containsKey(pair) == true) return true
+            if (synchronized(this) { userBigrams.containsKey(pair) }) return true
+        }
+        return false
+    }
+
+    private fun accentTwin(word: String, lang: Lang): String? {
+        val chars = word.toCharArray()
+        val spots = chars.indices.filter { chars[it] in ES_MARKED }
+        var best: String? = null
+        var bestRank = Int.MAX_VALUE
+        fun consider(c: CharArray) {
+            val w = String(c)
+            val rank = lang.dict.rank[w] ?: return
+            if (rank < bestRank) { best = w; bestRank = rank }
+        }
+        for ((n, i) in spots.withIndex()) {
+            for (a in ES_MARKED.getValue(chars[i])) {
+                val one = chars.copyOf().also { it[i] = a }
+                consider(one)
+                for (j in spots.subList(n + 1, spots.size)) {
+                    for (b in ES_MARKED.getValue(chars[j])) consider(one.copyOf().also { it[j] = b })
+                }
+            }
+        }
+        return best
     }
 
     private fun matchesScript(w: String, language: String): Boolean {

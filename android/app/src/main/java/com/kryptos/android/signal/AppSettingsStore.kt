@@ -14,12 +14,17 @@ object AppSettingsStore {
     fun settingsAvailable(): Boolean = SecureStore.settingsReadable()
 
     private const val OBSOLETE_HANDLED_CLIP = "kb.clip.handled"
+    private const val OBSOLETE_SHIELD = "kb.shield"
 
     init {
         runCatching {
             val old = SecureStore.legacyPrefs()
             if (old.contains(OBSOLETE_HANDLED_CLIP)) old.edit().remove(OBSOLETE_HANDLED_CLIP).apply()
         }
+    }
+
+    fun purgeObsolete() {
+        if (prefs.contains(OBSOLETE_SHIELD)) prefs.edit().remove(OBSOLETE_SHIELD).apply()
     }
 
     var chatStegoEnabled: Boolean
@@ -48,6 +53,7 @@ object AppSettingsStore {
             "chinese" -> StegoLanguage.CHINESE
             "persian" -> StegoLanguage.PERSIAN
             "portuguese" -> StegoLanguage.PORTUGUESE
+            "spanish" -> StegoLanguage.SPANISH
             else -> StegoLanguage.forSystem()
         }
     }
@@ -58,10 +64,10 @@ object AppSettingsStore {
         get() = prefs.getBoolean("kb.haptics", true)
         set(v) { prefs.edit().putBoolean("kb.haptics", v).apply() }
 
-    enum class Vibration(val key: String, val durationMs: Long, val amplitude: Int, val scale: Float) {
-        LIGHT("light", 14L, 110, 0.65f),
-        MEDIUM("medium", 18L, 165, 0.6f),
-        STRONG("strong", 22L, 235, 1f);
+    enum class Vibration(val key: String) {
+        LIGHT("light"),
+        MEDIUM("medium"),
+        STRONG("strong");
 
         companion object {
             fun resolve(raw: String?): Vibration = entries.firstOrNull { it.key == raw } ?: LIGHT
@@ -90,8 +96,8 @@ object AppSettingsStore {
 
     fun composeAutoApps(): Set<String> {
         composeAppsCache?.let { return it }
-        val stored = runCatching { SecureStore.read(COMPOSE_APPS)?.toString(Charsets.UTF_8) }.getOrNull()
-        val apps = stored?.lineSequence()?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+        val stored = runCatching { SecureStore.readStrict(COMPOSE_APPS) }.getOrElse { return emptySet() }
+        val apps = stored?.toString(Charsets.UTF_8)?.lineSequence()?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
         composeAppsCache = apps
         return apps
     }
@@ -108,10 +114,6 @@ object AppSettingsStore {
     var keyboardComposeToggle: Boolean
         get() = prefs.getBoolean("kb.composetoggle", true)
         set(v) { prefs.edit().putBoolean("kb.composetoggle", v).apply() }
-
-    var keyboardShield: Boolean
-        get() = prefs.getBoolean("kb.shield", true)
-        set(v) { prefs.edit().putBoolean("kb.shield", v).apply() }
 
     enum class FieldSize(val key: String, val heightDp: Float) {
         SMALL("small", 50f),
@@ -140,6 +142,20 @@ object AppSettingsStore {
     var keyboardKeySize: KeySize
         get() = KeySize.resolve(prefs.getString("kb.keysize", null))
         set(v) { prefs.edit().putString("kb.keysize", v.key).apply() }
+
+    enum class KeyDimensions(val key: String, val heightDp: Float, val rowGapDp: Float, val keyGapDp: Float) {
+        SMALL("small", 43f, 9.5f, 7f),
+        MEDIUM("medium", 48.5f, 10.5f, 5f),
+        LARGE("large", 54f, 8.5f, 3f);
+
+        companion object {
+            fun resolve(raw: String?): KeyDimensions = entries.firstOrNull { it.key == raw } ?: MEDIUM
+        }
+    }
+
+    var keyboardKeyDimensions: KeyDimensions
+        get() = KeyDimensions.resolve(prefs.getString("kb.keydimensions", null))
+        set(v) { prefs.edit().putString("kb.keydimensions", v.key).apply() }
 
     var keyboardKeyPreview: Boolean
         get() = prefs.getBoolean("kb.keypreview", true)
@@ -191,6 +207,10 @@ object AppSettingsStore {
         get() = prefs.getBoolean("backup.chats", false)
         set(v) { prefs.edit().putBoolean("backup.chats", v).apply() }
 
+    var keyboardFiles: Boolean
+        get() = prefs.getBoolean("kb.files", false)
+        set(v) { prefs.edit().putBoolean("kb.files", v).apply() }
+
     var keyboardVoice: Boolean
         get() = prefs.getBoolean("kb.voice", false)
         set(v) { prefs.edit().putBoolean("kb.voice", v).apply() }
@@ -202,7 +222,7 @@ object AppSettingsStore {
     val systemKeyboardLang: String
         get() {
             val tag = java.util.Locale.getDefault().language
-            return if (tag == "ru" || tag == "de" || tag == "zh" || tag == "fa" || tag == "pt") tag else "en"
+            return if (tag == "ru" || tag == "de" || tag == "zh" || tag == "fa" || tag == "pt" || tag == "es") tag else "en"
         }
 
     private val nonLatinLanguages = setOf("ru", "zh", "fa")
@@ -224,6 +244,9 @@ object AppSettingsStore {
     fun keyboardContact(profileId: String): String? =
         if (profileId.isEmpty()) null
         else runCatching { SecureStore.read("kb.contact.$profileId")?.toString(Charsets.UTF_8) }.getOrNull()
+
+    fun storedKeyboardContact(profileId: String): String? =
+        if (profileId.isEmpty()) null else SecureStore.readStrict("kb.contact.$profileId")?.toString(Charsets.UTF_8)
 
     fun setKeyboardContact(profileId: String, fingerprint: String) {
         if (profileId.isEmpty()) return
@@ -283,6 +306,43 @@ object AppSettingsStore {
     var screenDecryptSecure: Boolean
         get() = prefs.getBoolean("privacy.screendecrypt.secure", false)
         set(v) { prefs.edit().putBoolean("privacy.screendecrypt.secure", v).apply() }
+
+    var screenDecryptAutoContact: Boolean
+        get() = prefs.getBoolean("privacy.screendecrypt.autocontact", false)
+        set(v) { prefs.edit().putBoolean("privacy.screendecrypt.autocontact", v).apply() }
+
+    var screenOverlay: Boolean
+        get() = prefs.getBoolean("privacy.overlay", false)
+        set(v) { prefs.edit().putBoolean("privacy.overlay", v).apply() }
+
+    var screenOverlaySpot: String?
+        get() = prefs.getString("privacy.overlay.spot", null)
+        set(v) { prefs.edit().putString("privacy.overlay.spot", v).apply() }
+
+    var screenOverlaySendAfter: Boolean
+        get() = prefs.getBoolean("privacy.overlay.sendafter", false)
+        set(v) { prefs.edit().putBoolean("privacy.overlay.sendafter", v).apply() }
+
+    private const val OVERLAY_APPS = "privacy.overlayapps"
+
+    @Volatile private var overlayAppsCache: Set<String>? = null
+
+    fun overlayApps(): Set<String> {
+        overlayAppsCache?.let { return it }
+        val stored = runCatching { SecureStore.readStrict(OVERLAY_APPS) }.getOrElse { return emptySet() }
+        val apps = stored?.toString(Charsets.UTF_8)?.lineSequence()?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+        overlayAppsCache = apps
+        return apps
+    }
+
+    fun setOverlayApps(apps: Set<String>) {
+        val cleaned = apps.filter { it.isNotBlank() }.sorted()
+        runCatching {
+            if (cleaned.isEmpty()) SecureStore.delete(OVERLAY_APPS)
+            else SecureStore.write(OVERLAY_APPS, cleaned.joinToString("\n").toByteArray(Charsets.UTF_8))
+        }
+        overlayAppsCache = cleaned.toSet()
+    }
 
     var lengthPadding: Boolean
         get() = prefs.getBoolean("privacy.lengthpad", false)
@@ -379,9 +439,11 @@ object AppSettingsStore {
     @Volatile private var appCodePresent: Boolean? = null
 
     fun invalidateCaches() {
+        codeFailuresFloor = 0
         duressPresent = null
         appCodePresent = null
         composeAppsCache = null
+        overlayAppsCache = null
         keyboardHandledClip = null
         loadUiState()
     }
@@ -455,14 +517,18 @@ object AppSettingsStore {
         return (salt + digest).also { digest.fill(0) }
     }
 
-    data class CodeCheck(val panic: Boolean, val app: Boolean)
+    data class CodeCheck(val panic: Boolean, val app: Boolean, val readable: Boolean = true)
 
     fun verifyCodes(code: String): CodeCheck {
         migrateDuressPin()
         if (code.length < CODE_MIN_LENGTH) return CodeCheck(panic = false, app = false)
         val records = loadCodes()
         return try {
-            CodeCheck(panic = matches(records?.panic, code), app = matches(records?.app, code))
+            CodeCheck(
+                panic = matches(records?.panic, code),
+                app = matches(records?.app, code),
+                readable = records != null,
+            )
         } finally {
             records?.wipe()
         }

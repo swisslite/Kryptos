@@ -1,5 +1,6 @@
 package com.kryptos.android.core
 
+import java.text.Normalizer
 
 object LetterStego {
     private val MAGIC = byteArrayOf(0xC5.toByte(), 0x3A)
@@ -57,13 +58,16 @@ object LetterStego {
 
     private val persian by lazy { Alphabet("ابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی", 5) }
 
-    private val tables by lazy { listOf(russian, english, chinese, persian) }
+    private val spanish by lazy { Alphabet("aábcdeéfghiíjklmnñoópqrstuúüvwxyz", 5) }
+
+    private val tables by lazy { listOf(russian, english, chinese, persian, spanish) }
 
     private fun table(language: StegoLanguage): Alphabet =
         when (language) {
             StegoLanguage.RUSSIAN -> russian
             StegoLanguage.CHINESE -> chinese
             StegoLanguage.PERSIAN -> persian
+            StegoLanguage.SPANISH -> spanish
             StegoLanguage.ENGLISH, StegoLanguage.GERMAN, StegoLanguage.PORTUGUESE -> english
         }
 
@@ -89,17 +93,21 @@ object LetterStego {
         return pack(framed, table(language))
     }
 
-    fun decode(text: String): ByteArray? {
+    fun decode(text: String): ByteArray? = frames(text, limit = 1).firstOrNull()
+
+    internal fun frames(text: String, limit: Int): List<ByteArray> {
+        val found = ArrayList<ByteArray>()
+        if (limit <= 0) return found
         for (token in StegoTokenizer.runs(text)) {
             for (a in tables) {
                 if (token.length < a.minChars) continue
                 if (!a.index.containsKey(token[0]) || !structurallyValid(token.length, a)) continue
                 val framed = unpack(token, a) ?: continue
-                val payload = unframe(framed)
-                if (payload != null) return payload
+                found.add(unframe(framed) ?: continue)
+                if (found.size == limit) return found
             }
         }
-        return null
+        return found
     }
 
     private fun structurallyValid(count: Int, a: Alphabet): Boolean {
@@ -107,14 +115,12 @@ object LetterStego {
         return tail == 0 || a.bytesForChars.containsKey(tail)
     }
 
-    fun looksLikeStego(text: String): Boolean = decode(text) != null
-
     fun mightBeStego(text: String): Boolean {
-        val limit = minOf(text.length, SCAN_WINDOW)
+        val window = Normalizer.normalize(text.take(SCAN_WINDOW), Normalizer.Form.NFC)
         val alphabets = tables
         val runs = IntArray(alphabets.size)
-        for (i in 0 until limit) {
-            val c = text[i].lowercaseChar()
+        for (ch in window) {
+            val c = ch.lowercaseChar()
             for (k in alphabets.indices) {
                 if (alphabets[k].holds(c)) {
                     if (++runs[k] >= PREFILTER_CHARS) return true

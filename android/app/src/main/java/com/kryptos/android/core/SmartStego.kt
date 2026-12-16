@@ -9,7 +9,7 @@ object SmartTextStego {
     private const val RESYNC_STARTS = 3
     private const val HAN_RESYNC_STARTS = 8
 
-    private val commaBefore = setOf("but", "so", "yet", "then", "while", "because", "though", "aber", "denn", "sondern", "и", "но", "а", "затем", "потом", "пока", "когда", "поэтому", "\u800C\u4E14", "\u4F46\u662F", "\u7136\u540E", "\u56E0\u6B64", "\u0627\u0645\u0627", "\u0648\u0644\u06CC", "\u067E\u0633", "mas", "por\u00E9m", "ent\u00E3o", "porque", "pois", "contudo", "todavia")
+    private val commaBefore = setOf("but", "so", "yet", "then", "while", "because", "though", "aber", "denn", "sondern", "и", "но", "а", "затем", "потом", "пока", "когда", "поэтому", "\u800C\u4E14", "\u4F46\u662F", "\u7136\u540E", "\u56E0\u6B64", "\u0627\u0645\u0627", "\u0648\u0644\u06CC", "\u067E\u0633", "mas", "por\u00E9m", "ent\u00E3o", "porque", "pois", "contudo", "todavia", "pero", "aunque", "pues", "mientras", "luego", "entonces")
 
     private class Style(
         val unit: Int,
@@ -17,11 +17,13 @@ object SmartTextStego {
         val comma: String,
         val stop: String,
         val bang: String,
+        val bangOpen: String = "",
     ) {
         companion object {
             val LATIN = Style(1, " ", ",", ".", "!")
             val HAN = Style(2, "", "\uFF0C", "\u3002", "\uFF01")
             val PERSIAN = Style(1, " ", "\u060C", ".", "!")
+            val SPANISH = Style(1, " ", ",", ".", "!", "\u00A1")
         }
     }
 
@@ -49,14 +51,19 @@ object SmartTextStego {
         return assemble(bodies, seed, g.style)
     }
 
-    fun decode(text: String): ByteArray? {
-        val tokens = tokenize(text)
-        if (tokens.isEmpty()) return null
-        for (g in grammars) decode(tokens, g)?.let { return it }
-        return null
-    }
+    fun decode(text: String): ByteArray? = frames(text, limit = 1).firstOrNull()
 
-    fun looksLikeStego(text: String): Boolean = decode(text) != null
+    internal fun frames(text: String, limit: Int): List<ByteArray> {
+        val found = ArrayList<ByteArray>()
+        if (limit <= 0) return found
+        val tokens = tokenize(text)
+        if (tokens.isEmpty()) return found
+        for (g in grammars) {
+            collect(tokens, g, found, limit)
+            if (found.size == limit) break
+        }
+        return found
+    }
 
     fun mightBeStego(text: String, sample: Int = 6): Boolean {
         val tokens = tokenize(text.take(240))
@@ -65,14 +72,17 @@ object SmartTextStego {
         return grammars.any { g -> head.any { g.startTokens.contains(it) } }
     }
 
-    private fun decode(rawTokens: List<String>, g: Grammar): ByteArray? {
-        if (g.style.unit == 1) return scanStarts(rawTokens.filter { it in g.vocab }, g)
-        val chars = rawTokens.filter { it in g.charVocab }
-        if (chars.size < g.style.unit) return null
-        for (alignment in 0 until g.style.unit) {
-            scanStarts(group(chars, g.style.unit, alignment), g)?.let { return it }
+    private fun collect(rawTokens: List<String>, g: Grammar, found: MutableList<ByteArray>, limit: Int) {
+        if (g.style.unit == 1) {
+            scanStarts(rawTokens.filter { it in g.vocab }, g, found, limit)
+            return
         }
-        return null
+        val chars = rawTokens.filter { it in g.charVocab }
+        if (chars.size < g.style.unit) return
+        for (alignment in 0 until g.style.unit) {
+            scanStarts(group(chars, g.style.unit, alignment), g, found, limit)
+            if (found.size == limit) return
+        }
     }
 
     private fun group(chars: List<String>, unit: Int, alignment: Int): List<String> {
@@ -85,16 +95,17 @@ object SmartTextStego {
         return symbols
     }
 
-    private fun scanStarts(tokens: List<String>, g: Grammar): ByteArray? {
-        if (tokens.isEmpty()) return null
-        val limit = if (g.style.unit > 1) HAN_RESYNC_STARTS else RESYNC_STARTS
+    private fun scanStarts(tokens: List<String>, g: Grammar, found: MutableList<ByteArray>, limit: Int) {
+        val starts = if (g.style.unit > 1) HAN_RESYNC_STARTS else RESYNC_STARTS
         var tried = 0
         for (start in tokens.indices) {
             if (!g.openerIndex.containsKey(tokens[start])) continue
-            decodeFrom(tokens, start, g)?.let { return it }
-            if (++tried >= limit) break
+            decodeFrom(tokens, start, g)?.let {
+                found.add(it)
+                if (found.size == limit) return
+            }
+            if (++tried >= starts) return
         }
-        return null
     }
 
     private fun decodeFrom(tokens: List<String>, start: Int, g: Grammar): ByteArray? {
@@ -152,8 +163,8 @@ object SmartTextStego {
         val sb = StringBuilder()
         for ((i, body) in bodies.withIndex()) {
             if (i > 0) sb.append(if (next() % 7 == 0) "\n" else style.space)
-            sb.append(body)
-            sb.append(if (next() % 10 == 9) style.bang else style.stop)
+            if (next() % 10 == 9) sb.append(style.bangOpen).append(body).append(style.bang)
+            else sb.append(body).append(style.stop)
         }
         return sb.toString()
     }
@@ -226,10 +237,11 @@ object SmartTextStego {
     private val chineseGrammar by lazy { Grammar(SmartStegoData.chinese, Style.HAN) }
     private val persianGrammar by lazy { Grammar(SmartStegoData.persian, Style.PERSIAN) }
     private val portugueseGrammar by lazy { Grammar(SmartStegoData.portuguese, Style.LATIN) }
+    private val spanishGrammar by lazy { Grammar(SmartStegoData.spanish, Style.SPANISH) }
     private val grammars by lazy {
         listOf(
             englishGrammar, russianGrammar, germanGrammar, chineseGrammar, persianGrammar,
-            portugueseGrammar,
+            portugueseGrammar, spanishGrammar,
         )
     }
 
@@ -240,6 +252,7 @@ object SmartTextStego {
             StegoLanguage.CHINESE -> chineseGrammar
             StegoLanguage.PERSIAN -> persianGrammar
             StegoLanguage.PORTUGUESE -> portugueseGrammar
+            StegoLanguage.SPANISH -> spanishGrammar
             StegoLanguage.ENGLISH -> englishGrammar
         }
 

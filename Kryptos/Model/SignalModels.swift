@@ -11,8 +11,6 @@ struct Contact: Codable, Identifiable, Hashable {
     var fingerprint: String
     var displayName: String
     var id: String { fingerprint }
-
-    var safetyNumber: String { SignalFormat.safetyNumber(fromHex: fingerprint) }
 }
 
 struct ChatMessage: Codable, Identifiable, Hashable {
@@ -21,10 +19,41 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var mine: Bool
     var date = Date()
     var expiresAfter: TimeInterval?
+    var file: FileRef?
+    var sender: String?
+    var event: String?
 
     var expiryDate: Date? {
         guard let expiresAfter, expiresAfter > 0 else { return nil }
         return date.addingTimeInterval(expiresAfter)
+    }
+}
+
+struct FileRef: Codable, Hashable, Sendable {
+    let id: String
+    let key: String
+    let size: Int64
+    let name: String
+    let mime: String
+
+    init(_ pointer: FilePointer) {
+        id = SignalFormat.hex(pointer.id)
+        key = SignalFormat.hex(pointer.key)
+        size = pointer.size
+        name = pointer.name
+        mime = pointer.mime
+    }
+
+    init?(id: String, key: String, size: Int64, name: String, mime: String) {
+        guard let idBytes = SignalFormat.bytes(id), SignalFormat.hex(idBytes) == id,
+              let keyBytes = SignalFormat.bytes(key),
+              let pointer = try? FilePointer(id: idBytes, key: keyBytes, size: size, name: name, mime: mime) else { return nil }
+        self.init(pointer)
+    }
+
+    func pointer() throws -> FilePointer {
+        guard let idBytes = SignalFormat.bytes(id), let keyBytes = SignalFormat.bytes(key) else { throw CipherError.malformed }
+        return try FilePointer(id: idBytes, key: keyBytes, size: size, name: name, mime: mime)
     }
 }
 
@@ -43,14 +72,6 @@ enum SignalFormat {
         }
         return out
     }
-
-    static func safetyNumber(fromHex fp: String) -> String {
-        stride(from: 0, to: min(fp.count, 24), by: 4).map {
-            let s = fp.index(fp.startIndex, offsetBy: $0)
-            let e = fp.index(s, offsetBy: 4, limitedBy: fp.endIndex) ?? fp.endIndex
-            return String(fp[s ..< e])
-        }.joined(separator: " ").uppercased()
-    }
 }
 
 struct BundlePayload: Codable {
@@ -65,6 +86,45 @@ struct BundlePayload: Codable {
     var kyberPreKeySignature: Data
     var oneTimePreKeyId: UInt32?
     var oneTimePreKey: Data?
+
+    static let formatByte: UInt8 = 0x01
+
+    var encoded: Data {
+        var w = BinaryWriter()
+        w.writeByte(BundlePayload.formatByte)
+        w.writeUInt32(registrationId)
+        w.writeUInt32(deviceId)
+        w.writeUInt32(signedPreKeyId)
+        w.writeUInt32(kyberPreKeyId)
+        w.writeVar(identityKey)
+        w.writeVar(signedPreKey)
+        w.writeVar(signedPreKeySignature)
+        w.writeVar(kyberPreKey)
+        w.writeVar(kyberPreKeySignature)
+        if let oneTimePreKeyId, let oneTimePreKey {
+            w.writeByte(1); w.writeUInt32(oneTimePreKeyId); w.writeVar(oneTimePreKey)
+        } else {
+            w.writeByte(0)
+        }
+        return w.data
+    }
+}
+
+extension BundlePayload {
+    init(encoded data: Data) throws {
+        var r = BinaryReader(data)
+        guard try r.readByte() == BundlePayload.formatByte else { throw SignalServiceError.badKeyString }
+        let reg = try r.readUInt32(), dev = try r.readUInt32()
+        let spkId = try r.readUInt32(), kyId = try r.readUInt32()
+        let ik = try r.readVar(), spk = try r.readVar(), spkSig = try r.readVar()
+        let ky = try r.readVar(), kySig = try r.readVar()
+        var otpId: UInt32?; var otp: Data?
+        if try r.readByte() == 1 { otpId = try r.readUInt32(); otp = try r.readVar() }
+        self.init(registrationId: reg, deviceId: dev, identityKey: ik,
+                  signedPreKeyId: spkId, signedPreKey: spk, signedPreKeySignature: spkSig,
+                  kyberPreKeyId: kyId, kyberPreKey: ky, kyberPreKeySignature: kySig,
+                  oneTimePreKeyId: otpId, oneTimePreKey: otp)
+    }
 }
 
 struct RetiredPreKeyGen: Codable {
@@ -77,25 +137,30 @@ struct CachedDecrypt: Codable {
     var fingerprint: String
     var text: String
     var date: Date
+    var mine: Bool?
+    var sender: String?
 }
 
 enum DecryptCacheKey {
-    private static let stegoChars = 40 ... 64_000
+    static let stegoChars = 40 ... 64_000
 
     static func key(for armored: String) -> String {
         key(for: armored, stego: stegoPayload(armored))
     }
 
     static func key(for armored: String, stego: Data?) -> String {
-        let payload = stego
+        key(payload: stego
             ?? tokenPayload(armored)
-            ?? Data(armored.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-        return SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+            ?? Data(armored.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
+    }
+
+    static func key(payload: Data) -> String {
+        SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
     }
 
     static func stegoPayload(_ armored: String) -> Data? {
         guard stegoChars.contains(armored.utf16.count) else { return nil }
-        return TextStego.decode(armored) ?? SmartTextStego.decode(armored) ?? LetterStego.decode(armored)
+        return StegoChain.first(armored)
     }
 
     private static func tokenPayload(_ armored: String) -> Data? {
@@ -180,6 +245,13 @@ enum LockMarker {
     static func token() -> String? { StoreMarker.token(storeKey) }
 }
 
+enum RosterMarker {
+    private static let storeKey = "roster.generation"
+
+    static func bump() { StoreMarker.bump(storeKey) }
+    static func token() -> String? { StoreMarker.token(storeKey) }
+}
+
 enum WipeMarker {
     private static let storeKey = "wipe.generation"
 
@@ -206,13 +278,40 @@ enum ForegroundMarker {
     }
 }
 
+struct FileRequest: Codable {
+    static let scheme = "kryptos"
+    static let host = "files"
+    static var url: URL? { URL(string: "\(scheme)://\(host)") }
+    private static let storeKey = "kbfiles"
+    private static let lifetime: TimeInterval = 5 * 60
+
+    let profileID: UUID
+    let contact: String
+    let gallery: Bool
+    let date: Date
+
+    func store() -> Bool {
+        guard let data = try? JSONEncoder().encode(self) else { return false }
+        return SecureBlob.write(FileRequest.storeKey, data)
+    }
+
+    static func take(now: Date = Date()) -> FileRequest? {
+        guard let data = SecureBlob.read(storeKey) else { return nil }
+        SharedStore.delete(storeKey)
+        guard let request = try? JSONDecoder().decode(FileRequest.self, from: data),
+              abs(now.timeIntervalSince(request.date)) < lifetime else { return nil }
+        return request
+    }
+}
+
 enum TypingMemory {
     static let wordsKey = "kbdict"
     static let pinyinKey = "kbpinyin"
     static let emojiKey = "kbemoji"
+    static let touchKey = "kbtouch"
 
     static func forgetAll() {
-        for key in [wordsKey, pinyinKey, emojiKey] { SharedStore.delete(key) }
+        for key in [wordsKey, pinyinKey, emojiKey, touchKey] { SharedStore.delete(key) }
         TypingRollbackMarker.bump()
     }
 }
@@ -220,17 +319,19 @@ enum TypingMemory {
 enum ClipProbe: Sendable {
     struct Verdict: Sendable {
         let worthDecrypting: Bool
-        let stego: Data?
+        let probe: SignalWire.Probe?
     }
 
     static func inspect(_ text: String, ownMarker: String?) -> Verdict {
-        let stego = DecryptCacheKey.stegoPayload(text)
-        guard stego != nil || WireFormat.isToken(text) else {
-            return Verdict(worthDecrypting: false, stego: nil)
+        let token = WireFormat.isToken(text)
+        guard token || DecryptCacheKey.stegoChars.contains(text.utf16.count) else {
+            return Verdict(worthDecrypting: false, probe: nil)
         }
-        guard let ownMarker else { return Verdict(worthDecrypting: true, stego: stego) }
-        let mine = ownMarker == DecryptCacheKey.key(for: text, stego: stego)
-        return Verdict(worthDecrypting: !mine, stego: stego)
+        let probe = SignalWire.Probe(text, stegoLimit: DecryptCacheKey.stegoChars.upperBound)
+        guard probe.hasStego || token else { return Verdict(worthDecrypting: false, probe: nil) }
+        guard let ownMarker else { return Verdict(worthDecrypting: true, probe: probe) }
+        let mine = ownMarker == DecryptCacheKey.key(for: text, stego: probe.cacheStego)
+        return Verdict(worthDecrypting: !mine, probe: probe)
     }
 }
 
@@ -256,9 +357,16 @@ struct Meta: Codable {
 
     var autoDelete: [String: Double]?
     var pinned: [String]?
+    var verified: [String]?
     var usedPreKeys: [String]?
     var seenIncoming: [String]?
     var expiryStamped: Bool?
+    var historyStorage: String?
+    var historyGroup: String?
+    var historyExpiry: Date?
+
+    static let historyInDatabase = "database"
+    static let historyInMeta = "meta"
 
     func expiry(for fingerprint: String) -> TimeInterval? {
         guard let seconds = autoDelete?[fingerprint], seconds > 0 else { return nil }
@@ -294,10 +402,12 @@ struct Meta: Codable {
         seenIncoming?.contains(Meta.incomingMark(cacheKey)) == true
     }
 
-    mutating func rememberDecrypt(armored: String, fingerprint: String, text: String, stego: Data?? = nil) {
+    mutating func rememberDecrypt(armored: String, fingerprint: String, text: String, stego: Data?? = nil,
+                                  mine: Bool = false, sender: String? = nil) {
         var cache = decryptCache ?? [:]
         let key = DecryptCacheKey.key(for: armored, stego: stego ?? DecryptCacheKey.stegoPayload(armored))
-        cache[key] = CachedDecrypt(fingerprint: fingerprint, text: text, date: Date())
+        cache[key] = CachedDecrypt(fingerprint: fingerprint, text: text, date: Date(), mine: mine ? true : nil,
+                                   sender: sender)
         let cap = 300
         if cache.count > cap {
             for (key, _) in cache.sorted(by: { $0.value.date < $1.value.date }).prefix(cache.count - cap) {
@@ -421,6 +531,12 @@ enum PreKeyMark {
     }
 }
 
+enum FileError: Error {
+    case notForUs
+    case forgotten
+    case unavailable
+}
+
 enum SignalServiceError: LocalizedError {
     case badKeyString
     case ownKey
@@ -438,7 +554,7 @@ enum SignalServiceError: LocalizedError {
         case .unreadableScan:
             return String(localized: "This QR code was not recognised. It may have been made by a different Kryptos version — ask your contact to send the key as text instead.")
         case .sessionLost:
-            return String(localized: "The secure session with this contact is gone. Send them your key again and add their key — that restores the conversation.")
+            return String(localized: "The secure session with this contact is gone. Exchange keys with the other person again.")
         case .decryptedForOtherContact(let name):
             return String(localized: "This message is from another contact: \(name).")
         case .storageUnavailable:

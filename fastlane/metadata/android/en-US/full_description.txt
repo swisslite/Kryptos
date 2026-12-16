@@ -10,4 +10,4 @@ Nothing connects to the internet: the app contains no networking code. Kryptos r
 
 Access to the app can be protected with biometrics or a password. There is also a panic-wipe password: entering it into the same password field permanently deletes all stored data. The clipboard is cleared automatically, messages can be set to disappear after a timer, and screenshots and the app preview in the recent-apps screen can be blocked. All your keys can also be exported to a single password-protected file for transfer to a new phone.
 
-Also included: light and dark themes, multiple app languages, a step-by-step guide with answers to frequently asked questions, emoji support, and fully offline autocorrect for English, Russian, German, and Persian, plus pinyin input for Chinese.
+Also included: light and dark themes, multiple app languages, a step-by-step guide with answers to frequently asked questions, emoji support, and fully offline autocorrect for English, Russian, German, Persian, Portuguese, and Spanish, plus pinyin input for Chinese.

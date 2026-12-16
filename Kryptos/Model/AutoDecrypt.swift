@@ -3,7 +3,7 @@ import CipherCore
 
 struct RevealedIncoming: Identifiable {
     let id = UUID()
-    let contact: Contact
+    let title: String
     let text: String
 }
 
@@ -24,10 +24,11 @@ enum AutoDecrypt {
         }.value
         guard verdict.worthDecrypting else { return nil }
         signal.reloadCurrentFromDisk()
-        guard let hit = signal.decryptFromAnyContact(s, stego: .some(verdict.stego),
-                                                     wireStego: .some(verdict.stego)) else { return nil }
+        guard let opened = try? signal.open(s, probe: verdict.probe) else { return nil }
+        if case .text(_, _, _, true, _) = opened { return nil }
         if PrivacyConfig.clipboardClearOnDecrypt { Clipboard.clearIfUnchanged(since: lastChangeCount) }
-        return RevealedIncoming(contact: hit.contact, text: hit.text)
+        guard case .text(_, let title, let text, _, _) = opened else { return nil }
+        return RevealedIncoming(title: title, text: text)
     }
 }
 
@@ -52,7 +53,7 @@ struct IncomingRevealView: View {
 
                 HStack(spacing: 7) {
                     Image(systemName: "person.crop.circle.fill").font(.system(size: 14))
-                    Text(reveal.contact.displayName).font(.kLabel().weight(.bold))
+                    Text(reveal.title).font(.kLabel().weight(.bold))
                 }
                 .foregroundStyle(KTheme.accent)
                 .padding(.horizontal, 11).padding(.vertical, 6)

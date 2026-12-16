@@ -190,7 +190,7 @@ object ImageStego {
 
         val salt = randomBytes(PasswordCipher.SALT_LEN)
         val km = Argon2id.derive(
-            password, salt,
+            PasswordForm.canonical(password), salt,
             PasswordCipher.DERIVED_LEN + PLACEMENT_KEY_LEN,
         )
         val key = km.copyOfRange(0, PasswordCipher.KEY_LEN)
@@ -241,7 +241,10 @@ object ImageStego {
         }
     }
 
-    fun reveal(rgba: ByteArray, width: Int, height: Int, password: String): ByteArray {
+    fun reveal(rgba: ByteArray, width: Int, height: Int, password: String): ByteArray =
+        PasswordForm.firstMatch(password) { revealWith(rgba, width, height, it) }
+
+    private fun revealWith(rgba: ByteArray, width: Int, height: Int, password: String): ByteArray {
         val list = candidates(rgba, width, height)
         val total = list.size
         if (total <= SALT_BITS + LENGTH_BITS) throw CipherException(CipherException.Kind.DECRYPTION_FAILED)

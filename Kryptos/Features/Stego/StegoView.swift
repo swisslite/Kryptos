@@ -79,7 +79,7 @@ struct StegoView: View {
 
     var body: some View {
         ScreenScaffold("Photo",
-                       subtitle: "Hide an encrypted message inside an ordinary photo. Send it as a file (not as a compressed photo) so the hidden data survives.") {
+                       subtitle: "The ability to hide an encrypted message in a photo. First the original text is encrypted, and then the encrypted data is embedded in the pixels of the image, which makes it possible to hide the very fact that a message is being sent.") {
             Picker("", selection: $mode) {
                 Text("Hide").tag(Mode.hide)
                 Text("Reveal").tag(Mode.reveal)
@@ -114,21 +114,36 @@ struct StegoView: View {
     private var pickCard: some View {
         let shown = preview
         return VStack(alignment: .leading, spacing: 12) {
-            fieldLabel(mode == .hide ? "COVER PHOTO" : "PHOTO WITH A SECRET")
-            Button { showPhotoPicker = true } label: {
-                if let shown {
-                    Image(uiImage: shown)
-                        .resizable().scaledToFill()
-                        .frame(height: 170).frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: KTheme.cornerSmall, style: .continuous))
-                } else {
-                    HStack { Image(systemName: "photo.badge.plus"); Text("Choose a photo") }
-                        .font(.kHeadline()).foregroundStyle(KTheme.accent)
-                        .frame(maxWidth: .infinity).frame(height: 90)
-                        .background(FieldBackground())
+            fieldLabel(mode == .hide ? "PHOTO" : "PHOTO WITH A SECRET")
+            ZStack(alignment: .topTrailing) {
+                Button { showPhotoPicker = true } label: {
+                    if let shown {
+                        Image(uiImage: shown)
+                            .resizable().scaledToFill()
+                            .frame(height: 170).frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: KTheme.cornerSmall, style: .continuous))
+                    } else {
+                        HStack { Image(systemName: "photo.badge.plus"); Text("Choose a photo") }
+                            .font(.kHeadline()).foregroundStyle(KTheme.accent)
+                            .frame(maxWidth: .infinity).frame(height: 90)
+                            .background(FieldBackground())
+                    }
+                }
+                .buttonStyle(.plain)
+                if shown != nil && !busy {
+                    Button(action: removePhoto) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(KTheme.textPrimary)
+                            .frame(width: 32, height: 32)
+                            .glassSurface(Circle(), interactive: true)
+                            .padding(8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove")
                 }
             }
-            .buttonStyle(.plain)
             Button { showFileImporter = true } label: {
                 Label("Choose a file (PNG, JPG…)", systemImage: "folder")
             }
@@ -137,13 +152,23 @@ struct StegoView: View {
         .glassCard()
     }
 
+    private var passwordTooShort: Bool {
+        mode == .hide && !password.isEmpty && password.count < Kryptos.minPasswordLength
+    }
+
     private var hideCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             fieldLabel("PASSWORD")
-            SecureField("shared secret", text: $password)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .padding(12).background(FieldBackground())
-            fieldLabel("SECRET MESSAGE")
+            VStack(alignment: .leading, spacing: 6) {
+                SecureField("shared password", text: $password)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .padding(12).background(FieldBackground(error: passwordTooShort))
+                if passwordTooShort {
+                    FieldError("At least 6 characters")
+                }
+            }
+            .animation(.easeInOut(duration: 0.18), value: passwordTooShort)
+            fieldLabel("MESSAGE TEXT")
             TextEditor(text: $message)
                 .frame(minHeight: 100).scrollContentBackground(.hidden)
                 .padding(8).background(FieldBackground())
@@ -152,6 +177,8 @@ struct StegoView: View {
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(busy || password.count < Kryptos.minPasswordLength)
+            Text("Send the final result as a file/document; otherwise the messenger may compress the image and damage the hidden data.")
+                .font(.kMono()).foregroundStyle(KTheme.textSecondary)
         }
         .glassCard()
     }
@@ -159,7 +186,7 @@ struct StegoView: View {
     private var revealCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             fieldLabel("PASSWORD")
-            SecureField("shared secret", text: $password)
+            SecureField("shared password", text: $password)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .padding(12).background(FieldBackground())
             Button(action: reveal) {
@@ -179,8 +206,6 @@ struct StegoView: View {
                 .clipShape(RoundedRectangle(cornerRadius: KTheme.cornerSmall, style: .continuous))
             ShareLink(item: file) { Label("Share as file", systemImage: "square.and.arrow.up") }
                 .buttonStyle(PrimaryButtonStyle())
-            Text("Send it as a document/file. Sending it as a normal photo will recompress it and destroy the hidden data.")
-                .font(.kMono()).foregroundStyle(KTheme.textSecondary)
         }
         .glassCard()
     }
@@ -308,6 +333,13 @@ struct StegoView: View {
         }
         sourceData = data
         preview = thumb
+    }
+
+    private func removePhoto() {
+        reset()
+        pickerItem = nil
+        sourceData = nil
+        preview = nil
     }
 
     private func discardResultFile() {

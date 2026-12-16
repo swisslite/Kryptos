@@ -115,17 +115,6 @@ final class SuggestionEngine: @unchecked Sendable {
             return (to - from) - t.count
         }
 
-        func isPrefix(_ units: [UInt16]) -> Bool {
-            guard size > 0, !units.isEmpty else { return false }
-            var lo = 0, hi = size
-            for (p, c) in units.enumerated() {
-                guard let range = findChild(lo, hi, p, c) else { return false }
-                lo = range.0
-                hi = range.1
-            }
-            return true
-        }
-
         func childEnd(_ from: Int, _ hi: Int, _ p: Int, _ c: UInt16) -> Int {
             var lo = from + 1
             var h = hi
@@ -278,6 +267,7 @@ final class SuggestionEngine: @unchecked Sendable {
     private static let deRows = ["qwertzuiopü", "asdfghjklöä", "yxcvbnmß"]
     private static let faRows = ["ضصثقفغعهخحجچ", "شسیبلاتنمکگ", "ظطژزرذدپوآ"]
     private static let ptRows = enRows
+    private static let esRows = ["qwertyuiop", "asdfghjklñ", "zxcvbnm"]
 
     private static func buildConfusable(_ groups: [String]) -> Set<String> {
         var out: Set<String> = []
@@ -311,6 +301,7 @@ final class SuggestionEngine: @unchecked Sendable {
     private static let ruNeighbors = buildNeighbors(ruRows)
     private static let enNeighbors = buildNeighbors(enRows)
     private static let ptNeighbors = buildNeighbors(ptRows)
+    private static let esNeighbors = buildNeighbors(esRows)
     private static let deNeighbors = buildNeighbors(deRows)
     private static let faNeighbors = buildNeighbors(faRows)
 
@@ -318,15 +309,20 @@ final class SuggestionEngine: @unchecked Sendable {
     private static let deConfusable: Set<String> = ["äa", "aä", "öo", "oö", "üu", "uü", "ßs", "sß", "ei", "ie"]
     private static let faConfusable: Set<String> = buildConfusable(["سصث", "زذضظ", "تط", "هح", "قغ", "اآ", "یئ", "وؤ"])
     private static let ptConfusable: Set<String> = buildConfusable(["aáàâã", "eéê", "ií", "oóôõ", "uú", "cç", "sç", "sz", "gj"])
+    private static let esAccents: Set<String> = buildConfusable(["aá", "eé", "ií", "oó", "uúü", "nñ"])
+    private static let esConfusable: Set<String> = buildConfusable(["bv", "szc", "gj"])
+    private static let esMarked: [Character: [Character]] = ["a": ["á"], "e": ["é"], "i": ["í"], "o": ["ó"], "u": ["ú", "ü"], "n": ["ñ"]]
     private static let enVowels: Set<Character> = ["a", "e", "i", "o", "u"]
     private static let deVowels: Set<Character> = ["a", "e", "i", "o", "u", "ä", "ö", "ü"]
     private static let ptVowels: Set<Character> = ["a", "e", "i", "o", "u", "á", "à", "â", "ã", "é", "ê", "í", "ó", "ô", "õ", "ú"]
+    private static let esVowels: Set<Character> = ["a", "e", "i", "o", "u", "á", "é", "í", "ó", "ú", "ü"]
 
     private static let ruAlphabet = Array("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
     private static let enAlphabet = Array("abcdefghijklmnopqrstuvwxyz")
     private static let deAlphabet = Array("abcdefghijklmnopqrstuvwxyzäöüß")
     private static let faAlphabet = Array("آابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیءئؤ")
     private static let ptAlphabet = Array("abcdefghijklmnopqrstuvwxyzáàâãçéêíóôõú")
+    private static let esAlphabet = Array("abcdefghijklmnopqrstuvwxyzáéíóúüñ")
 
     private static let startToken = "^"
     private static let ruCommon = ["привет", "да", "нет", "спасибо", "как", "хорошо", "я", "что"]
@@ -334,6 +330,7 @@ final class SuggestionEngine: @unchecked Sendable {
     private static let deCommon = ["hallo", "ja", "nein", "danke", "wie", "gut", "ich", "das"]
     private static let faCommon = ["سلام", "بله", "نه", "ممنون", "چطوری", "خوبم", "من", "که"]
     private static let ptCommon = ["oi", "sim", "não", "obrigado", "como", "bom", "eu", "que"]
+    private static let esCommon = ["hola", "sí", "no", "gracias", "cómo", "bien", "yo", "que"]
 
     private static func alphabet(_ code: String) -> [Character] {
         switch code {
@@ -341,6 +338,7 @@ final class SuggestionEngine: @unchecked Sendable {
         case "de": return deAlphabet
         case "fa": return faAlphabet
         case "pt": return ptAlphabet
+        case "es": return esAlphabet
         default: return enAlphabet
         }
     }
@@ -351,6 +349,7 @@ final class SuggestionEngine: @unchecked Sendable {
         case "de": return deNeighbors
         case "fa": return faNeighbors
         case "pt": return ptNeighbors
+        case "es": return esNeighbors
         default: return enNeighbors
         }
     }
@@ -361,6 +360,7 @@ final class SuggestionEngine: @unchecked Sendable {
         case "de": return deCommon
         case "fa": return faCommon
         case "pt": return ptCommon
+        case "es": return esCommon
         default: return enCommon
         }
     }
@@ -371,6 +371,7 @@ final class SuggestionEngine: @unchecked Sendable {
         case "de": return deConfusable
         case "fa": return faConfusable
         case "pt": return ptConfusable
+        case "es": return esConfusable
         default: return []
         }
     }
@@ -380,6 +381,7 @@ final class SuggestionEngine: @unchecked Sendable {
         case "ru", "fa": return []
         case "de": return deVowels
         case "pt": return ptVowels
+        case "es": return esVowels
         default: return enVowels
         }
     }
@@ -395,7 +397,7 @@ final class SuggestionEngine: @unchecked Sendable {
     private var claimedLanguages: Set<String> = []
     private var loadedLanguages: Set<String> = []
 
-    static let supportedLanguages: Set<String> = ["en", "ru", "de", "fa", "pt"]
+    static let supportedLanguages: Set<String> = ["en", "ru", "de", "fa", "pt", "es"]
 
     private static func buildLexicon(_ dict: Dict, _ vocab: Data) -> Lexicon {
         Lexicon.build(
@@ -647,17 +649,6 @@ final class SuggestionEngine: @unchecked Sendable {
         return active
     }
 
-    func startsWord(_ prefix: String, language: String) -> Bool {
-        let folded = prefix.lowercased()
-        guard !folded.isEmpty, folded.count <= 24 else { return false }
-        lock.lock()
-        defer { lock.unlock() }
-        guard let lang = langFor(firstChar: folded.first, active: language) else { return false }
-        if lang.dict.isPrefix(folded) { return true }
-        guard let lex = lang.lex else { return false }
-        return lex.isPrefix(Array(folded.utf16))
-    }
-
     private func langFor(firstChar: Character?, active: String) -> Lang? {
         let code = Self.codeFor(firstChar: firstChar, active: active)
         guard let dict = dicts[code] else { return nil }
@@ -679,12 +670,16 @@ final class SuggestionEngine: @unchecked Sendable {
         return m
     }
 
-    private static func confusableU(_ code: String) -> Set<UInt32> {
-        Set(confusable(code).map { pair -> UInt32 in
+    private static func confusableU(_ code: String) -> Set<UInt32> { pairUnits(confusable(code)) }
+
+    private static func pairUnits(_ pairs: Set<String>) -> Set<UInt32> {
+        Set(pairs.map { pair -> UInt32 in
             let u = Array(pair.utf16)
             return (UInt32(u[0]) << 16) | UInt32(u[1])
         })
     }
+
+    private static let esAccentsU = pairUnits(esAccents)
 
     private static let neighborsByCode: [String: [UInt16: Set<UInt16>]] =
         Dictionary(uniqueKeysWithValues: supportedLanguages.map { ($0, neighborsU($0)) })
@@ -698,6 +693,7 @@ final class SuggestionEngine: @unchecked Sendable {
 
     private static func subAdjustU(_ orig: UInt16, _ a: UInt16, code: String) -> Double {
         if (orig == yeU && a == yoU) || (orig == yoU && a == yeU) { return subYo }
+        if code == "es", esAccentsU.contains((UInt32(orig) << 16) | UInt32(a)) { return subEsAccent }
         if confusableByCode[code]?.contains((UInt32(orig) << 16) | UInt32(a)) == true { return subRuConfuse }
         if neighborsByCode[code]?[orig]?.contains(a) == true { return subAdjacent }
         if let vs = vowelsByCode[code], vs.contains(orig), vs.contains(a) { return subEnVowel }
@@ -714,6 +710,7 @@ final class SuggestionEngine: @unchecked Sendable {
 
     private static let subAdjacent = -1.1
     private static let subYo = -0.4
+    private static let subEsAccent = -0.2
     private static let subRuConfuse = -0.9
     private static let subEnVowel = -1.3
     private static let subOther = -2.6
@@ -1164,6 +1161,10 @@ final class SuggestionEngine: @unchecked Sendable {
         let typedRank = lang.dict.rank[folded]
         let inVocab = typedRank != nil
         if !inVocab, lang.lex?.contains(folded) == true { return nil }
+        if !inVocab, lang.code == "es", !splitsIntoKnownPair(folded, lang: lang),
+           let twin = Self.accentTwin(folded, lang: lang) {
+            return Self.matchCase(typed: word, suggestion: lang.dict.display(twin))
+        }
         if let tr = typedRank, tr < Self.acRareRank || folded.count < 4 || personalUses > 0 { return nil }
 
         let typedBase = inVocab ? base(folded, lang: lang, prevNorm: prevNorm) : Self.oovLM
@@ -1218,7 +1219,8 @@ final class SuggestionEngine: @unchecked Sendable {
         }
         if deep {
             let chars = Array(folded)
-            for i in 1 ..< chars.count {
+            let splits = inVocab && lang.code == "es" ? 1 : chars.count
+            for i in 1 ..< splits {
                 let l = String(chars[..<i])
                 let r = String(chars[i...])
                 guard let lLm = Self.lm(l, dict: lang.dict), let rLm = Self.lm(r, dict: lang.dict) else { continue }
@@ -1264,6 +1266,43 @@ final class SuggestionEngine: @unchecked Sendable {
         }
         if !b.contextual, second > b.score - Self.acNearTie { return nil }
         return Self.matchCase(typed: word, suggestion: lang.dict.display(b.word))
+    }
+
+    private func splitsIntoKnownPair(_ word: String, lang: Lang) -> Bool {
+        let chars = Array(word)
+        for i in 1 ..< chars.count {
+            let pair = "\(String(chars[..<i])) \(String(chars[i...]))"
+            if lang.bigrams?.rank[pair] != nil || bigrams[pair] != nil { return true }
+        }
+        return false
+    }
+
+    private static func accentTwin(_ word: String, lang: Lang) -> String? {
+        let chars = Array(word)
+        let spots = chars.indices.filter { esMarked[chars[$0]] != nil }
+        var best: String?
+        var bestRank = Int.max
+        func consider(_ c: [Character]) {
+            let w = String(c)
+            guard let rank = lang.dict.rank[w], rank < bestRank else { return }
+            best = w
+            bestRank = rank
+        }
+        for (n, i) in spots.enumerated() {
+            for a in esMarked[chars[i]] ?? [] {
+                var one = chars
+                one[i] = a
+                consider(one)
+                for j in spots[(n + 1)...] {
+                    for b in esMarked[chars[j]] ?? [] {
+                        var two = one
+                        two[j] = b
+                        consider(two)
+                    }
+                }
+            }
+        }
+        return best
     }
 
     private static func matchesScript(_ w: String, language: String) -> Bool {

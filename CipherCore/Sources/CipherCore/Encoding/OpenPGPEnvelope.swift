@@ -3,6 +3,7 @@ import Foundation
 public enum OpenPGPEnvelope {
     public struct Shape: Sendable, Equatable {
         public let encrypted: Bool
+        public let unprotected: Bool
         public let sessionKeys: Int
         public let compressedLayers: Int
         public let truncated: Bool
@@ -28,6 +29,7 @@ public enum OpenPGPEnvelope {
         let bytes = [UInt8](binary)
         var index = 0
         var encrypted = false
+        var unprotected = false
         var sessionKeys = 0
         var compressedLayers = 0
         var truncated = false
@@ -46,7 +48,10 @@ public enum OpenPGPEnvelope {
             let tag = isNewFormat ? header & 0x3F : (header >> 2) & 0x0F
 
             switch tag {
-            case Tag.symmetricallyEncrypted, Tag.integrityProtected: encrypted = true
+            case Tag.integrityProtected: encrypted = true
+            case Tag.symmetricallyEncrypted:
+                encrypted = true
+                unprotected = true
             case Tag.publicKeySessionKey, Tag.symmetricSessionKey: sessionKeys += 1
             case Tag.compressed: compressedLayers += 1
             default: break
@@ -70,7 +75,7 @@ public enum OpenPGPEnvelope {
             }
         }
 
-        return Shape(encrypted: encrypted, sessionKeys: sessionKeys,
+        return Shape(encrypted: encrypted, unprotected: unprotected, sessionKeys: sessionKeys,
                      compressedLayers: compressedLayers, truncated: truncated)
     }
 

@@ -7,11 +7,15 @@ struct KryptosApp: App {
     @StateObject private var settings = AppSettings()
     @StateObject private var pgp = PGPService()
     @StateObject private var lock = LockGate()
+    @StateObject private var files = FileCenter()
     @Environment(\.scenePhase) private var scenePhase
     @State private var incoming: RevealedIncoming?
 
     init() {
         AppLanguage.captureLaunch(InterfaceConfig.language)
+        FileCopies.removeAll(.picked)
+        FileCopies.removeAll(.plain)
+        FileCopies.removeOldShared()
     }
 
     var body: some Scene {
@@ -26,6 +30,7 @@ struct KryptosApp: App {
                             .environmentObject(settings)
                             .environmentObject(pgp)
                             .environmentObject(lock)
+                            .environmentObject(files)
                     } else {
                         BootScreen()
                     }
@@ -33,8 +38,10 @@ struct KryptosApp: App {
                 }
             }
             .task {
+                files.attach(signal: signal, settings: settings, lock: lock)
                 signal.start()
                 pgp.start()
+                files.setReady(canShowFiles)
                 if scenePhase == .active { ForegroundMarker.open() }
                 Task.detached(priority: .background) { SharedStore.excludeStoredFilesFromBackup() }
                 Task.detached(priority: .background) { SharedStore.purgeObsolete() }
@@ -47,36 +54,43 @@ struct KryptosApp: App {
             .preferredColorScheme(settings.colorScheme)
             .tint(KTheme.accent)
             .softScrollEdges()
-            .onChange(of: scenePhase) { _, phase in
-                lock.scenePhaseChanged(phase)
-                ScreenCover.set(lock.isShielded)
-                if phase == .active {
-                    AppGroup.revalidate()
-                    SharedStore.revalidateBackend()
-                    ForegroundMarker.open()
-                    if signal.hasBooted { signal.reloadCurrentFromDisk() }
-                    if !lock.isLocked { scanClipboard() }
-                } else {
-                    ForegroundMarker.close()
-                    if signal.hasBooted { signal.purgeExpiredMessages() }
-                    let cover = PrivacyConfig.coverState()
-                    if cover.shield || cover.appLock { incoming = nil }
-                }
-            }
-            .onChange(of: lock.isShielded) { _, shielded in
-                ScreenCover.set(shielded)
-            }
-            .onChange(of: lock.isLocked) { _, locked in
-                if locked {
-                    incoming = nil
-                    ScreenCover.dismissSharePresentations()
-                } else if scenePhase == .active {
-                    scanClipboard()
-                }
-            }
+            .onOpenURL { files.open($0) }
             .sheet(item: $incoming) { IncomingRevealView(reveal: $0).softScrollEdges() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            lock.scenePhaseChanged(phase)
+            ScreenCover.set(lock.isShielded)
+            if phase == .active {
+                AppGroup.revalidate()
+                SharedStore.revalidateBackend()
+                settings.refresh()
+                ForegroundMarker.open()
+                if signal.hasBooted { signal.reloadCurrentFromDisk() }
+                if !lock.isLocked { scanClipboard() }
+            } else {
+                ForegroundMarker.close()
+                if signal.hasBooted { signal.purgeExpiredMessages() }
+                let cover = PrivacyConfig.coverState()
+                if cover.shield || cover.appLock { incoming = nil }
+            }
+            files.setReady(canShowFiles)
+        }
+        .onChange(of: lock.isShielded) { _, shielded in
+            ScreenCover.set(shielded)
+        }
+        .onChange(of: lock.isLocked) { _, locked in
+            if locked {
+                incoming = nil
+                ScreenCover.dismissSharePresentations()
+                files.locked()
+            } else if scenePhase == .active {
+                scanClipboard()
+            }
+            files.setReady(canShowFiles)
+        }
     }
+
+    private var canShowFiles: Bool { signal.hasBooted && !lock.isLocked && scenePhase == .active }
 
     @MainActor
     private func scanClipboard() {
@@ -100,6 +114,7 @@ struct KryptosApp: App {
             return .accepted
         case .wiped:
             incoming = nil
+            files.wiped()
             PanicWipe.run(signal: signal, pgp: pgp, settings: settings)
             lock.forceUnlock()
             return .accepted

@@ -8,6 +8,10 @@ enum ScreenCover {
         visible ? show() : hide()
     }
 
+    static func raise() {
+        if let cover { cover.superview?.bringSubviewToFront(cover) }
+    }
+
     static func dismissSharePresentations() {
         guard let root = topWindow()?.rootViewController else { return }
         var chain: [UIViewController] = []

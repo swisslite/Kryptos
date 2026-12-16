@@ -27,7 +27,7 @@ struct QuickEncryptView: View {
 
     var body: some View {
         ScreenScaffold("Password",
-                       subtitle: "A simple symmetric mode: you and your contact agree on one shared password, then encrypt/decrypt text for any messenger. (This is not PGP — PGP is on its own tab.)") {
+                       subtitle: "A simple symmetric mode. Anyone who knows the password can decrypt the text.") {
             Picker("", selection: $mode) {
                 Text("Encrypt").tag(Mode.encrypt)
                 Text("Decrypt").tag(Mode.decrypt)
@@ -55,15 +55,25 @@ struct QuickEncryptView: View {
         .animation(.easeInOut(duration: 0.25), value: errorText)
     }
 
+    private var passphraseTooShort: Bool {
+        mode == .encrypt && !passphrase.isEmpty && passphrase.count < Kryptos.minPasswordLength
+    }
+
     private var inputCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             fieldLabel("PASSWORD")
-            SecureField("shared secret", text: $passphrase)
-                .font(.kBody())
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(12)
-                .background(FieldBackground())
+            VStack(alignment: .leading, spacing: 6) {
+                SecureField("shared password", text: $passphrase)
+                    .font(.kBody())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(12)
+                    .background(FieldBackground(error: passphraseTooShort))
+                if passphraseTooShort {
+                    FieldError("At least 6 characters")
+                }
+            }
+            .animation(.easeInOut(duration: 0.18), value: passphraseTooShort)
 
             fieldLabel(mode == .encrypt ? "MESSAGE TEXT" : "ENCRYPTED BLOCK")
             TextEditor(text: $input)
@@ -160,7 +170,7 @@ struct QuickEncryptView: View {
                         return PasswordOutcome.done(try Kryptos.decrypt(armored: text, password: secret))
                     }
                 } catch {
-                    return PasswordOutcome.failed(Self.friendlyMessage(for: error))
+                    return PasswordOutcome.failed(Self.friendlyMessage(for: error, decrypting: current == .decrypt))
                 }
             }.value
             busy = false
@@ -204,14 +214,24 @@ struct QuickEncryptView: View {
         }
     }
 
-    nonisolated private static func friendlyMessage(for error: Error) -> String {
-        guard let error = error as? CipherError else {
-            return String(localized: "Could not process the message.")
-        }
-        switch error {
-        case .decryptionFailed: return String(localized: "Wrong password or corrupted data.")
-        case .notAKryptosMessage: return String(localized: "No Kryptos message found in the text.")
-        default: return String(localized: "Could not process the message.")
+    nonisolated private static func friendlyMessage(for error: Error, decrypting: Bool) -> String {
+        guard decrypting else { return String(localized: "Could not process the message.") }
+        switch error as? CipherError {
+        case .decryptionFailed:
+            return String(localized: """
+            Wrong password or corrupted data. Also update Kryptos if it has not been updated, new and old versions \
+            are not compatible, all users must update to the latest version.
+            """)
+        case .notAKryptosMessage:
+            return String(localized: """
+            No Kryptos message found in the text. Also update Kryptos if it has not been updated, new and old \
+            versions are not compatible, all users must update to the latest version.
+            """)
+        default:
+            return String(localized: """
+            Could not process the message. Also update Kryptos if it has not been updated, new and old versions \
+            are not compatible, all users must update to the latest version.
+            """)
         }
     }
 }

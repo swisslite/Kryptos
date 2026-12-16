@@ -32,14 +32,14 @@ For Android:
 ## 2. Fetch and build libsignal
 
 `libsignal` is AGPL-3.0 and is not committed to this repo. Fetch the exact pinned version
-(**v0.102.2**), apply the small Kryptos patch, and build the native artifacts:
+(**v0.108.8**), apply the small Kryptos patch, and build the native artifacts:
 
 ```bash
 scripts/setup-libsignal.sh --ios --android
 ```
 
-This clones `https://github.com/signalapp/libsignal` at `v0.102.2` into `ThirdParty/libsignal/`,
-applies [`patches/libsignal-v0.102.2-kryptos.patch`](patches/libsignal-v0.102.2-kryptos.patch), and
+This clones `https://github.com/signalapp/libsignal` at `v0.108.8` into `ThirdParty/libsignal/`,
+applies [`patches/libsignal-v0.108.8-kryptos.patch`](patches/libsignal-v0.108.8-kryptos.patch), and
 produces:
 
 - iOS: `ThirdParty/libsignal/target/aarch64-apple-ios{,-sim}/release/libsignal_ffi.a`
@@ -86,7 +86,7 @@ with its own key). To produce a signed sideload APK:
 ## 5. Reproducing the published builds
 
 The binaries distributed at <https://datakeeper.pages.dev/kryptos> are built exactly this way:
-`libsignal` at `v0.102.2` + the patch above, `versionName` **2.4** (`versionCode` 13). SHA-256
+`libsignal` at `v0.108.8` + the patch above, `versionName` **3.0** (`versionCode` 14). SHA-256
 checksums of the current release are shown on that page.
 
 ## Android security hardening (reference)

@@ -20,7 +20,6 @@ import org.signal.libsignal.protocol.state.IdentityKeyStore
 import org.signal.libsignal.protocol.state.KyberPreKeyRecord
 import org.signal.libsignal.protocol.state.PreKeyRecord
 import org.signal.libsignal.protocol.state.SessionRecord
-import org.signal.libsignal.protocol.state.SignalProtocolStore
 import org.signal.libsignal.protocol.state.SignedPreKeyRecord
 import java.util.Base64
 import java.util.UUID
@@ -29,7 +28,7 @@ class KryptosSignalStore(
     private val identity: IdentityKeyPair,
     private val registrationId: Int,
     private val storageKey: String,
-) : SignalProtocolStore {
+) : GroupVault {
 
     @Serializable
     private data class Snapshot(
@@ -39,16 +38,25 @@ class KryptosSignalStore(
         var sessions: MutableMap<String, Blob> = mutableMapOf(),
         var identities: MutableMap<String, Blob> = mutableMapOf(),
         var usedBaseKeys: MutableSet<String> = mutableSetOf(),
+        var peerKeys: MutableMap<String, PeerKey> = mutableMapOf(),
+        var shelves: MutableMap<String, List<ShelvedSession>> = mutableMapOf(),
+        var senderKeys: MutableMap<String, Blob> = mutableMapOf(),
+        var groups: MutableMap<String, GroupRecord> = mutableMapOf(),
+        var pendingJoins: List<PendingJoin> = emptyList(),
     ) {
         fun copied() = Snapshot(
             preKeys.toMutableMap(), signedPreKeys.toMutableMap(), kyberPreKeys.toMutableMap(),
             sessions.toMutableMap(), identities.toMutableMap(), usedBaseKeys.toMutableSet(),
+            peerKeys.toMutableMap(), shelves.toMutableMap(), senderKeys.toMutableMap(),
+            groups.toMutableMap(), pendingJoins,
         )
     }
 
+    @Serializable
+    private data class GroupArchive(val groups: List<GroupRecord> = emptyList(), val joins: List<PendingJoin> = emptyList())
+
     private val json = Json { ignoreUnknownKeys = true }
     private var snap = Snapshot()
-    private val senderKeys = mutableMapOf<String, SenderKeyRecord>()
 
     init {
         SecureStore.readStrict(storageKey)?.let { dec ->
@@ -76,7 +84,7 @@ class KryptosSignalStore(
         writeWiped(storageKey, wipingBytes { json.encodeToStream(Snapshot.serializer(), snap, it) })
     }
 
-    fun <T> batch(body: () -> T): T {
+    override fun <T> batch(body: () -> T): T {
         val committed = if (batchDepth == 0) snap.copied() else null
         batchDepth++
         val result = try {
@@ -179,6 +187,26 @@ class KryptosSignalStore(
         if (snap.sessions.size != before) persist()
     }
 
+    override fun peerKey(name: String): PeerKey? = snap.peerKeys[name]
+
+    override fun storePeerKey(name: String, key: PeerKey) {
+        snap.peerKeys[name] = key; persist()
+    }
+
+    override fun shelf(name: String): List<ShelvedSession> = snap.shelves[name].orEmpty()
+
+    override fun storeShelf(name: String, sessions: List<ShelvedSession>) {
+        snap.shelves[name] = sessions; persist()
+    }
+
+    fun dropExpired(now: Long) {
+        val keysDropped = snap.peerKeys.values.removeAll { !it.isFresh(now) }
+        val shelves = snap.shelves.mapValues { (_, shelf) -> PeerSessions.kept(shelf, now) }.filterValues { it.isNotEmpty() }
+        if (!keysDropped && shelves == snap.shelves) return
+        snap.shelves = shelves.toMutableMap()
+        persist()
+    }
+
     override fun loadSignedPreKey(signedPreKeyId: Int): SignedPreKeyRecord =
         snap.signedPreKeys[signedPreKeyId.toString()]?.let { SignedPreKeyRecord(it) }
             ?: throw InvalidKeyIdException("no signed prekey $signedPreKeyId")
@@ -216,11 +244,45 @@ class KryptosSignalStore(
     }
 
     override fun storeSenderKey(sender: SignalProtocolAddress, distributionId: UUID, record: SenderKeyRecord) {
-        senderKeys["${addrKey(sender)}|$distributionId"] = record
+        snap.senderKeys[senderKeyName(sender, distributionId)] = record.serialize(); persist()
     }
 
     override fun loadSenderKey(sender: SignalProtocolAddress, distributionId: UUID): SenderKeyRecord? =
-        senderKeys["${addrKey(sender)}|$distributionId"]
+        snap.senderKeys[senderKeyName(sender, distributionId)]?.let { SenderKeyRecord(it) }
+
+    override fun removeSenderKey(sender: SignalProtocolAddress, distributionId: UUID) {
+        if (snap.senderKeys.remove(senderKeyName(sender, distributionId)) != null) persist()
+    }
+
+    override fun retainSenderKeys(keep: Set<UUID>) {
+        val wanted = keep.mapTo(HashSet()) { it.toString() }
+        if (snap.senderKeys.keys.removeAll { it.substringAfterLast('|') !in wanted }) persist()
+    }
+
+    override fun senderKeyBytes(sender: SignalProtocolAddress): Int {
+        val prefix = "${addrKey(sender)}|"
+        return snap.senderKeys.entries.sumOf { if (it.key.startsWith(prefix)) it.value.size else 0 }
+    }
+
+    private fun senderKeyName(sender: SignalProtocolAddress, distributionId: UUID) = "${addrKey(sender)}|$distributionId"
+
+    override fun groupRecords(): List<GroupRecord> = snap.groups.values.toList()
+
+    override fun groupRecord(id: String): GroupRecord? = snap.groups[id]
+
+    override fun storeGroupRecord(record: GroupRecord) {
+        snap.groups[record.id] = record; persist()
+    }
+
+    override fun removeGroupRecord(id: String) {
+        if (snap.groups.remove(id) != null) persist()
+    }
+
+    override fun pendingJoins(): List<PendingJoin> = snap.pendingJoins
+
+    override fun storePendingJoins(joins: List<PendingJoin>) {
+        snap.pendingJoins = joins; persist()
+    }
 
     fun removeRetiredSignedPreKey(id: Long) {
         val removed = snap.signedPreKeys.remove(id.toString()) != null
@@ -241,25 +303,29 @@ class KryptosSignalStore(
         val prefix = "$name|"
         snap.sessions.keys.removeAll { it.startsWith(prefix) }
         snap.identities.keys.removeAll { it.startsWith(prefix) }
-        persist()
-    }
-
-    fun removeAllSessionsAndPeerIdentities() {
-        snap.sessions.clear()
-        snap.identities.clear()
+        snap.peerKeys.remove(name)
+        snap.shelves.remove(name)
         persist()
     }
 
     class Archive(
         val parts: Map<String, Map<String, String>>,
         val usedBaseKeys: List<String>,
-    )
+        val peerKeys: Map<String, PeerKey> = emptyMap(),
+        val shelves: Map<String, List<ShelvedSession>> = emptyMap(),
+        val groups: String? = null,
+    ) {
+        val groupIds: Set<String> get() = groupIds(groups)
+    }
 
     companion object {
         private const val KYBER_PART = 0
         private const val SIGNED_PART = 1
 
         private val archiveJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+        fun groupIds(text: String?): Set<String> =
+            if (text == null) emptySet() else archiveJson.decodeFromString(GroupArchive.serializer(), text).groups.mapTo(LinkedHashSet()) { it.id }
 
         fun exportArchive(storageKey: String): Archive? {
             val raw = runCatching { SecureStore.readStrict(storageKey) }.getOrElse { return null }
@@ -277,6 +343,12 @@ class KryptosSignalStore(
                     "identities" to enc(snap.identities),
                 ),
                 snap.usedBaseKeys.toList(),
+                snap.peerKeys,
+                snap.shelves,
+                archiveJson.encodeToString(
+                    GroupArchive.serializer(),
+                    GroupArchive(snap.groups.values.map { it.copy(chains = emptyList()) }, snap.pendingJoins),
+                ),
             )
         }
 
@@ -294,7 +366,20 @@ class KryptosSignalStore(
                 sessions = dec("sessions"),
                 identities = dec("identities"),
                 usedBaseKeys = archive.usedBaseKeys.toMutableSet(),
+                peerKeys = archive.peerKeys.toMutableMap(),
+                shelves = archive.shelves.toMutableMap(),
             )
+            archive.groups?.let { text ->
+                val restored = archiveJson.decodeFromString(GroupArchive.serializer(), text)
+                restored.groups.forEach { snap.groups[it.id] = it.copy(chains = emptyList(), restored = true) }
+                snap.pendingJoins = restored.joins
+            }
+            val now = System.currentTimeMillis()
+            for ((name, key) in snap.peerKeys) {
+                if (!key.isFresh(now)) continue
+                val record = snap.sessions.remove("$name|1") ?: continue
+                snap.shelves[name] = PeerSessions.shelved(snap.shelves[name].orEmpty(), record, now)
+            }
             writeWiped(storageKey, wipingBytes { archiveJson.encodeToStream(Snapshot.serializer(), snap, it) })
         }
 

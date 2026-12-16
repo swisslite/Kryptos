@@ -6,6 +6,7 @@ object TypingMemory {
         runCatching { SuggestionEngine.clearPersonal() }
         runCatching { PinyinEngine.forget() }
         runCatching { EmojiData.forget() }
+        runCatching { TouchCalibration.forget() }
     }
 
     fun beginSession() {

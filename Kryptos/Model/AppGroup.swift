@@ -188,6 +188,7 @@ enum ChatStego {
         case "chinese": language = .chinese
         case "persian": language = .persian
         case "portuguese": language = .portuguese
+        case "spanish": language = .spanish
         default: language = .forSystem()
         }
         return (language, mode(of: c))
@@ -266,35 +267,51 @@ enum PrivacyConfig {
     static var clipboardClearOnDecrypt: Bool { config().clipboardClearOnDecrypt ?? false }
 }
 
+enum Monotonic {
+    static var seconds: TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+}
+
 enum LockSession {
     private static let storeKey = "lock.session"
+    private static let stampLength = MemoryLayout<UInt64>.size
     static let ttl: TimeInterval = 5 * 60
 
     static func open() {
         guard PrivacyConfig.appLock else { return }
-        let stamp = UInt64(max(0, Date().timeIntervalSince1970)).bigEndian
-        SharedStore.write(storeKey, withUnsafeBytes(of: stamp) { Data($0) })
+        var stamp = Data(capacity: 2 * stampLength)
+        for moment in [Date().timeIntervalSince1970, Monotonic.seconds] {
+            withUnsafeBytes(of: UInt64(max(0, moment)).bigEndian) { stamp.append(contentsOf: $0) }
+        }
+        SharedStore.write(storeKey, stamp)
     }
 
     static func close() {
         SharedStore.delete(storeKey)
     }
 
-    static var isOpen: Bool { openUntil() != nil }
+    static var isOpen: Bool { remaining() != nil }
 
-    /// When the current unlock window ends, or nil when there is none. Lets a caller keep the
-    /// deadline instead of reading the store again on every check.
-    static func openUntil() -> Date? {
-        guard let data = SharedStore.read(storeKey), data.count == 8 else { return nil }
-        let stamp = data.withUnsafeBytes { UInt64(bigEndian: $0.loadUnaligned(as: UInt64.self)) }
-        let age = Date().timeIntervalSince1970 - TimeInterval(stamp)
-        guard age >= 0, age <= ttl else { return nil }
-        return Date(timeIntervalSince1970: TimeInterval(stamp) + ttl)
+    /// How long the current unlock window still lasts, or nil when there is none. The window has to
+    /// hold on the wall clock and on the monotonic clock, so turning the system time back does not
+    /// reopen it.
+    static func remaining() -> TimeInterval? {
+        guard let data = SharedStore.read(storeKey), data.count == 2 * stampLength else { return nil }
+        let wall = Date().timeIntervalSince1970 - moment(data.prefix(stampLength))
+        let steady = Monotonic.seconds - moment(data.suffix(stampLength))
+        guard wall >= 0, steady >= 0 else { return nil }
+        let left = ttl - max(wall, steady)
+        return left >= 0 ? left : nil
+    }
+
+    private static func moment(_ bytes: Data) -> TimeInterval {
+        TimeInterval(bytes.reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
     }
 }
 
 enum InterfaceConfig {
-    static let supportedLanguages = ["de", "en", "pt", "ru", "fa", "zh-Hans"]
+    static let supportedLanguages = ["de", "en", "es", "pt", "ru", "fa", "zh-Hans"]
 
     private static let key = "interface"
     private struct Config: Codable, DefaultConstructible {
@@ -384,6 +401,39 @@ enum KeyboardConfig {
         }
     }
 
+    enum KeyDimensions: String, CaseIterable, Sendable {
+        case small, medium, large
+
+        var keyHeight: CGFloat {
+            switch self {
+            case .small: return 37
+            case .medium: return 42
+            case .large: return 47
+            }
+        }
+
+        var rowGap: CGFloat {
+            switch self {
+            case .small: return 11
+            case .medium: return 12
+            case .large: return 10
+            }
+        }
+
+        var keyGap: CGFloat {
+            switch self {
+            case .small: return 8
+            case .medium: return 6
+            case .large: return 4
+            }
+        }
+
+        static func resolve(_ raw: String?) -> KeyDimensions {
+            guard let raw, let size = KeyDimensions(rawValue: raw) else { return .medium }
+            return size
+        }
+    }
+
     private static let key = "kbconfig"
     private struct Config: Codable, DefaultConstructible {
         var haptics = true
@@ -395,12 +445,13 @@ enum KeyboardConfig {
         var emoji: Bool? = true
         var autocorrect: Bool? = true
         var composeToggle: Bool? = true
-        var shield: Bool? = true
         var langs: [String]? = nil
         var fieldSize: String? = nil
         var keySize: String? = nil
         var keyPreview: Bool? = nil
         var autoCaps: Bool? = nil
+        var keyDimensions: String? = nil
+        var files: Bool? = nil
     }
 
     private static let cache = ConfigCache<Config>()
@@ -412,19 +463,21 @@ enum KeyboardConfig {
     }
 
     static func save(haptics: Bool, vibration: Vibration, compose: Bool, sounds: Bool, autoDecrypt: Bool,
-                     suggestions: Bool, emoji: Bool, autocorrect: Bool, composeToggle: Bool, shield: Bool,
+                     suggestions: Bool, emoji: Bool, autocorrect: Bool, composeToggle: Bool,
                      languages: [String]?, fieldSize: FieldSize, keySize: KeySize, keyPreview: Bool,
-                     autoCaps: Bool) {
+                     autoCaps: Bool, keyDimensions: KeyDimensions, files: Bool) {
         if let d = try? JSONEncoder().encode(Config(haptics: haptics, vibration: vibration.rawValue,
                                                     compose: compose, sounds: sounds,
                                                     autoDecrypt: autoDecrypt, suggestions: suggestions,
                                                     emoji: emoji, autocorrect: autocorrect,
-                                                    composeToggle: composeToggle, shield: shield,
+                                                    composeToggle: composeToggle,
                                                     langs: languages.map(cleaned),
                                                     fieldSize: fieldSize.rawValue,
                                                     keySize: keySize.rawValue,
                                                     keyPreview: keyPreview,
-                                                    autoCaps: autoCaps)) {
+                                                    autoCaps: autoCaps,
+                                                    keyDimensions: keyDimensions.rawValue,
+                                                    files: files)) {
             SharedStore.write(key, d)
         }
         cache.invalidate()
@@ -442,7 +495,6 @@ enum KeyboardConfig {
         var vibration: Vibration
         var compose: Bool
         var composeToggle: Bool
-        var shield: Bool
         var sounds: Bool
         var autoDecrypt: Bool
         var suggestions: Bool
@@ -453,6 +505,8 @@ enum KeyboardConfig {
         var keySize: KeySize
         var keyPreview: Bool
         var autoCaps: Bool
+        var keyDimensions: KeyDimensions
+        var files: Bool
     }
 
     static func snapshot() -> Snapshot {
@@ -462,7 +516,6 @@ enum KeyboardConfig {
                         vibration: Vibration.resolve(c.vibration),
                         compose: c.compose,
                         composeToggle: c.composeToggle ?? true,
-                        shield: c.shield ?? true,
                         sounds: c.sounds,
                         autoDecrypt: c.autoDecrypt ?? true,
                         suggestions: c.suggestions ?? true,
@@ -472,7 +525,9 @@ enum KeyboardConfig {
                         fieldSize: FieldSize.resolve(c.fieldSize),
                         keySize: KeySize.resolve(c.keySize),
                         keyPreview: c.keyPreview ?? true,
-                        autoCaps: c.autoCaps ?? true)
+                        autoCaps: c.autoCaps ?? true,
+                        keyDimensions: KeyDimensions.resolve(c.keyDimensions),
+                        files: c.files ?? false)
     }
 
     static var haptics: Bool { config().haptics }
@@ -484,11 +539,12 @@ enum KeyboardConfig {
     static var emoji: Bool { config().emoji ?? true }
     static var autocorrect: Bool { config().autocorrect ?? true }
     static var composeToggle: Bool { config().composeToggle ?? true }
-    static var shield: Bool { config().shield ?? true }
     static var fieldSize: FieldSize { FieldSize.resolve(config().fieldSize) }
     static var keySize: KeySize { KeySize.resolve(config().keySize) }
+    static var keyDimensions: KeyDimensions { KeyDimensions.resolve(config().keyDimensions) }
     static var keyPreview: Bool { config().keyPreview ?? true }
     static var autoCaps: Bool { config().autoCaps ?? true }
+    static var files: Bool { config().files ?? false }
     static var languages: [String] { storedLanguages ?? defaultLanguages }
 
     static var storedLanguages: [String]? {
@@ -512,10 +568,11 @@ enum KeyboardConfig {
         if code.hasPrefix("zh") { return "zh" }
         if code.hasPrefix("fa") { return "fa" }
         if code.hasPrefix("pt") { return "pt" }
+        if code.hasPrefix("es") { return "es" }
         return "en"
     }
 
-    static let supported = ["de", "en", "pt", "ru", "fa", "zh"]
+    static let supported = ["de", "en", "es", "pt", "ru", "fa", "zh"]
 
     private static func cleaned(_ raw: [String]) -> [String] { supported.filter(raw.contains) }
 }

@@ -1,0 +1,5 @@
+WICHTIG: Damit Stego-Modi und Verschlüsselung richtig funktionieren, müssen alle Chatteilnehmer die App aktualisieren.
+
+Unterstützung für Spanisch. Optimierung für Fold-Geräte. Automatische Kontaktauswahl zum Verschlüsseln. Unterstützung für Gruppen (derzeit in der Beta). Unterstützung für Dateiverschlüsselung (in den Tastatureinstellungen aktivierbar). Optimierte Speicherung des Chatverlaufs. Schlüsselvergleich in Chats. Aktualisierte Bibliotheken.
+
+Weitere Korrekturen und Änderungen.

@@ -12,6 +12,11 @@
         android:languageTag="en"
         android:imeSubtypeMode="keyboard" />
     <subtype
+        android:label="@string/lang_es"
+        android:imeSubtypeLocale="es_ES"
+        android:languageTag="es"
+        android:imeSubtypeMode="keyboard" />
+    <subtype
         android:label="@string/lang_pt"
         android:imeSubtypeLocale="pt_BR"
         android:languageTag="pt"

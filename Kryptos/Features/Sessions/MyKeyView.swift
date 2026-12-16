@@ -1,19 +1,10 @@
 import SwiftUI
-import UIKit
 
 struct MyKeyView: View {
     @EnvironmentObject private var signal: SignalService
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
     @State private var copied = false
     @State private var share: SignalService.KeyShare?
-    @State private var showQR = false
-    @State private var qrImage: UIImage?
-    @State private var qrTried = false
-    @State private var savedBrightness: CGFloat?
-    @State private var containerWidth: CGFloat = 0
-
-    static let platePadding: CGFloat = 6
 
     private var key: String { share?.text ?? "" }
 
@@ -24,16 +15,11 @@ struct MyKeyView: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         profileChip
-                        qrSection
+                        QRPanel(payload: share?.payload, hint: "Let your contact scan it to add you.",
+                                unavailable: "QR unavailable — use Copy key or Share below.")
                         infoCard
                         actionButtons
                     }
-                    .background {
-                        GeometryReader { proxy in
-                            Color.clear.preference(key: QRWidthKey.self, value: proxy.size.width)
-                        }
-                    }
-                    .onPreferenceChange(QRWidthKey.self) { containerWidth = $0 }
                     .padding(20)
                 }
             }
@@ -41,27 +27,6 @@ struct MyKeyView: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
         .task { if share == nil { share = signal.myKeyShare() } }
-        .task(id: qrRequest) {
-            guard showQR, qrImage == nil, !qrTried, let payload = share?.payload else { return }
-            let rendered = await Task.detached(priority: .userInitiated) { QRCode.image(from: payload) }.value
-            qrTried = true
-            qrImage = rendered
-        }
-        .onChange(of: showQR) { _, on in setBright(on) }
-        .onChange(of: scenePhase) { _, phase in setBright(phase == .active && showQR) }
-        .onDisappear { setBright(false) }
-    }
-
-    private var qrRequest: String { "\(showQR)|\(share == nil)" }
-
-    private func setBright(_ on: Bool) {
-        if on {
-            if savedBrightness == nil { savedBrightness = UIScreen.main.brightness }
-            UIScreen.main.brightness = 1
-        } else if let level = savedBrightness {
-            UIScreen.main.brightness = level
-            savedBrightness = nil
-        }
     }
 
     private var profileChip: some View {
@@ -76,68 +41,12 @@ struct MyKeyView: View {
         .background(Capsule().fill(KTheme.accent.opacity(0.12)))
     }
 
-    @ViewBuilder private var qrSection: some View {
-        if showQR {
-            VStack(spacing: 14) {
-                qrCard
-                Button {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { showQR = false }
-                } label: {
-                    Label("Hide QR code", systemImage: "eye.slash").font(.kBody()).foregroundStyle(KTheme.accent)
-                }
-            }
-            .transition(.scale(scale: 0.92).combined(with: .opacity))
-        } else {
-            Button {
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) { showQR = true }
-            } label: {
-                VStack(spacing: 12) {
-                    Image(systemName: "qrcode").font(.system(size: 46, weight: .regular)).foregroundStyle(KTheme.accent)
-                    Text("Show QR code").font(.kHeadline()).foregroundStyle(KTheme.textPrimary)
-                    Text("Let your contact scan it to add you.")
-                        .font(.kBody()).foregroundStyle(KTheme.textSecondary).multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity).padding(.vertical, 32)
-                .glassCard()
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    @ViewBuilder private var qrCard: some View {
-        Group {
-            if let qrImage {
-                let side = QRCode.exactSide(modules: Int(qrImage.size.width),
-                                            available: containerWidth - MyKeyView.platePadding * 2)
-                Image(uiImage: qrImage)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: side, height: side)
-                    .padding(MyKeyView.platePadding)
-            } else if !qrTried {
-                Color.clear.aspectRatio(1, contentMode: .fit).overlay { ProgressView() }
-            } else {
-                Color.clear.aspectRatio(1, contentMode: .fit).overlay {
-                    VStack(spacing: 10) {
-                        Image(systemName: "qrcode").font(.system(size: 40)).foregroundStyle(.black.opacity(0.35))
-                        Text("QR unavailable — use Copy key or Share below.")
-                            .font(.kBody()).foregroundStyle(.black.opacity(0.55))
-                            .multilineTextAlignment(.center).padding(.horizontal, 16)
-                    }
-                }
-            }
-        }
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: KTheme.cornerSmall, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
-    }
-
     private var infoCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("SAFETY NUMBER").font(.kLabel()).foregroundStyle(KTheme.textSecondary)
-            Text(signal.mySafetyNumber).font(.system(.headline, design: .monospaced))
+            Text(SafetyCode.rows(signal.mySafetyNumber).joined(separator: "\n")).font(.system(.headline, design: .monospaced))
                 .foregroundStyle(KTheme.accent).textSelection(.enabled)
-            Text("Have your contact scan this QR code, or send them the key text below through any channel. This is your PUBLIC key — safe to share. Your private key never leaves this device.")
+            Text("Copy the key and send it to your contact. This is a PUBLIC key; you can share it with other people.")
                 .font(.kBody()).foregroundStyle(KTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

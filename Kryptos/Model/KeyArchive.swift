@@ -5,6 +5,8 @@ struct KeyArchive: Codable {
     static let magic = "keys"
     static let version = 1
     static let minPasswordLength = 8
+    static let maxFileBytes = 48 * 1024 * 1024
+    static let maxContentBytes = 64 * 1024 * 1024
 
     var kryptos: String
     var v: Int
@@ -32,6 +34,7 @@ struct KeyArchive: Codable {
         var retired: [ArchivedRetired]
         var autoDelete: [String: Double]
         var pinned: [String]?
+        var verified: [String]?
         var usedPreKeys: [String]?
         var seenIncoming: [String]?
         var contacts: [ArchivedContact]
@@ -41,7 +44,20 @@ struct KeyArchive: Codable {
         var sessions: [String: String]
         var identities: [String: String]
         var usedBaseKeys: [String]?
+        var peerKeys: [String: ArchivedPeerKey]?
+        var shelves: [String: [ArchivedSession]]?
         var chats: [String: [ArchivedMessage]]?
+        var groups: String?
+    }
+
+    struct ArchivedPeerKey: Codable {
+        var bundle: String
+        var addedAt: Int64
+    }
+
+    struct ArchivedSession: Codable {
+        var record: String
+        var shelvedAt: Int64
     }
 
     struct ArchivedMessage: Codable {
@@ -50,6 +66,17 @@ struct KeyArchive: Codable {
         var mine: Bool
         var date: Int64
         var expiresAfter: Double?
+        var file: ArchivedFile?
+        var sender: String?
+        var event: String?
+    }
+
+    struct ArchivedFile: Codable {
+        var id: String
+        var key: String
+        var size: Int64
+        var name: String
+        var mime: String
     }
 
     struct ArchivedRetired: Codable {
@@ -126,14 +153,16 @@ extension KeyArchive {
         guard !isEmpty else { throw KeyArchiveError.nothingToExport }
         var plain = try JSONEncoder().encode(self)
         defer { plain.resetBytes(in: plain.startIndex ..< plain.endIndex) }
-        guard plain.count <= Deflate.maxOutput else { throw KeyArchiveError.tooLarge }
+        guard plain.count <= KeyArchive.maxContentBytes else { throw KeyArchiveError.tooLarge }
         let raw = try PasswordCipher.encrypt(plain, password: password)
-        return WireFormat.token(raw)
+        let text = KeyArchive.base64URLEncode(raw)
+        guard text.utf8.count <= KeyArchive.maxFileBytes else { throw KeyArchiveError.tooLarge }
+        return text
     }
 
     static func opened(_ text: String, password: String) throws -> KeyArchive {
-        guard let raw = WireFormat.tokenBytes(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              var plain = try? PasswordCipher.decrypt(raw, password: password) else {
+        guard let raw = base64URLDecode(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              var plain = try? PasswordCipher.decrypt(raw, password: password, limit: KeyArchive.maxContentBytes) else {
             throw KeyArchiveError.unreadable
         }
         defer { plain.resetBytes(in: plain.startIndex ..< plain.endIndex) }
@@ -142,5 +171,19 @@ extension KeyArchive {
             throw KeyArchiveError.unreadable
         }
         return archive
+    }
+
+    private static func base64URLEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func base64URLDecode(_ string: String) -> Data? {
+        var s = string.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let pad = s.count % 4
+        if pad > 0 { s += String(repeating: "=", count: 4 - pad) }
+        return Data(base64Encoded: s)
     }
 }

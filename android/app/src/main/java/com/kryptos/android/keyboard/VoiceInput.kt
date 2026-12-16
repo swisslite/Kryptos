@@ -193,6 +193,7 @@ class VoiceInput(context: Context, private val listener: Listener) {
                 "de" -> "de-DE"
                 "zh" -> "zh-CN"
                 "pt" -> "pt-BR"
+                "es" -> "es-ES"
                 else -> "en-US"
             }
         }

@@ -38,14 +38,6 @@ enum PGPAlgo: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    var title: LocalizedStringKey {
-        switch self {
-        case .curve25519: return "Curve25519 (fast, recommended)"
-        case .rsa3072: return "RSA 3072 (compatible)"
-        case .rsa4096: return "RSA 4096 (strongest)"
-        }
-    }
-
     private var legacyLabel: String {
         switch self {
         case .curve25519: return "Curve25519 (fast, recommended)"
@@ -59,7 +51,7 @@ enum PGPAlgo: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum PGPVerification: Sendable { case verified, unverified }
+enum PGPVerification: Sendable { case verified(signer: String), unverified }
 
 enum PGPError: LocalizedError {
     case notReady, badKey, badMessage, notEncrypted, tooLarge, generationFailed, storageUnavailable
@@ -97,7 +89,8 @@ final class PGPService: ObservableObject {
 
     private struct KeySet: @unchecked Sendable {
         let signing: Key
-        let recipients: [Key]
+        let signingName: String
+        let recipients: [(name: String, key: Key)]
     }
 
     nonisolated private static let cryptoQueue = DispatchQueue(label: "kryptos.pgp.crypto", qos: .userInitiated)
@@ -488,9 +481,8 @@ final class PGPService: ObservableObject {
     func addRecipient(name: String, armoredKey: String) throws {
         retryBootstrapIfNeeded()
         guard !storeUnavailable else { throw PGPError.storageUnavailable }
-        guard let keys = try? ObjectivePGP.readKeys(from: Data(armoredKey.utf8)), let key = keys.first else {
-            throw PGPError.badKey
-        }
+        guard armoredKey.utf8.count <= Self.maxMessageBytes else { throw PGPError.tooLarge }
+        guard let key = Self.firstKey(in: armoredKey) else { throw PGPError.badKey }
         let fp = Self.fingerprint(of: key)
         if let idx = recipients.firstIndex(where: { $0.fingerprint == fp && !fp.isEmpty }) {
             recipients[idx].name = name.isEmpty ? recipients[idx].name : name
@@ -508,33 +500,38 @@ final class PGPService: ObservableObject {
         saveRecipients()
     }
 
-    private var cachedRecipientKeys: [Key]?
+    private var cachedRecipientKeys: [(name: String, key: Key)]?
 
-    private func allRecipientKeys() -> [Key] {
+    private func allRecipientKeys() -> [(name: String, key: Key)] {
         if let cachedRecipientKeys { return cachedRecipientKeys }
-        let keys = recipients.flatMap { (try? ObjectivePGP.readKeys(from: Data($0.publicKey.utf8))) ?? [] }
+        let keys = recipients.compactMap { recipient in
+            Self.firstKey(in: recipient.publicKey).map { (name: recipient.name, key: $0) }
+        }
         cachedRecipientKeys = keys
         return keys
+    }
+
+    nonisolated private static func firstKey(in armored: String) -> Key? {
+        (try? ObjectivePGP.readKeys(from: Data(armored.utf8)))?.first
     }
 
     func encrypt(_ text: String, to recipient: PGPRecipient) async throws -> String {
         retryBootstrapIfNeeded()
         guard !storeUnavailable else { throw PGPError.storageUnavailable }
         guard let currentKey else { throw PGPError.notReady }
-        guard let recipientKeys = try? ObjectivePGP.readKeys(from: Data(recipient.publicKey.utf8)), !recipientKeys.isEmpty else {
-            throw PGPError.badKey
-        }
-        let keys = KeySet(signing: currentKey, recipients: recipientKeys)
+        guard let recipientKey = Self.firstKey(in: recipient.publicKey) else { throw PGPError.badKey }
+        let keys = KeySet(signing: currentKey, signingName: currentIdentity?.name ?? "",
+                          recipients: [(recipient.name, recipientKey)])
         return try await Self.onCryptoQueue { try Self.seal(text, keys: keys) }
     }
 
     nonisolated private static func seal(_ text: String, keys: KeySet) throws -> String {
         let encrypted = try ObjectivePGP.encrypt(Data(text.utf8), addSignature: true,
-                                                 using: keys.recipients + [keys.signing], passphraseForKey: nil)
+                                                 using: keys.recipients.map(\.key) + [keys.signing], passphraseForKey: nil)
         return Armor.armored(encrypted, as: .message)
     }
 
-    nonisolated private static let maxMessageBytes = 4 * 1024 * 1024
+    nonisolated private static let maxMessageBytes = 8 * 1024 * 1024
     nonisolated private static let maxPlaintextBytes = 8 * 1024 * 1024
     nonisolated private static let maxCompressedLayers = 1
 
@@ -543,7 +540,8 @@ final class PGPService: ObservableObject {
         guard !storeUnavailable else { throw PGPError.storageUnavailable }
         guard let currentKey else { throw PGPError.notReady }
         guard armored.utf8.count <= Self.maxMessageBytes else { throw PGPError.tooLarge }
-        let keys = KeySet(signing: currentKey, recipients: allRecipientKeys())
+        let keys = KeySet(signing: currentKey, signingName: currentIdentity?.name ?? "",
+                          recipients: allRecipientKeys())
         return try await Self.onCryptoQueue { try Self.open(armored, keys: keys) }
     }
 
@@ -556,23 +554,39 @@ final class PGPService: ObservableObject {
         }
         let shape = OpenPGPEnvelope.shape(of: binary)
         guard shape.encrypted else { throw PGPError.notEncrypted }
+        guard !shape.unprotected else { throw PGPError.badMessage }
         guard shape.compressedLayers <= maxCompressedLayers else { throw PGPError.tooLarge }
-        let verifyKeys = [keys.signing] + keys.recipients
+        let verifyKeys = [keys.signing] + keys.recipients.map(\.key)
         var verifiedCode: Int32 = -1
         var decryptionError: NSError?
         let verifiedAttempt = try? ObjectivePGP.decrypt(binary, verified: &verifiedCode, certifyWithRootKey: false,
                                                         using: verifyKeys, passphraseForKey: nil,
                                                         decryptionError: &decryptionError)
-        if let plain = verifiedAttempt, decryptionError == nil {
-            guard plain.count <= maxPlaintextBytes else { throw PGPError.tooLarge }
-            return (String(decoding: plain, as: UTF8.self), verifiedCode == 0 ? .verified : .unverified)
-        }
-        guard let plain = try? ObjectivePGP.decrypt(binary, andVerifySignature: false,
-                                                    using: [keys.signing], passphraseForKey: nil) else {
+        let plain: Data
+        if let verified = verifiedAttempt, decryptionError == nil {
+            plain = verified
+        } else if let unverified = try? ObjectivePGP.decrypt(binary, andVerifySignature: false,
+                                                             using: [keys.signing], passphraseForKey: nil) {
+            plain = unverified
+        } else {
             throw PGPError.badMessage
         }
         guard plain.count <= maxPlaintextBytes else { throw PGPError.tooLarge }
-        return (String(decoding: plain, as: UTF8.self), verifiedCode == 0 ? .verified : .unverified)
+        let signer = verifiedCode == 0 ? signer(of: binary, keys: keys) : nil
+        return (String(decoding: plain, as: UTF8.self), signer.map { .verified(signer: $0) } ?? .unverified)
+    }
+
+    nonisolated private static func signer(of binary: Data, keys: KeySet) -> String? {
+        if verifies(binary, with: [keys.signing]) { return keys.signingName }
+        return keys.recipients.first { verifies(binary, with: [keys.signing, $0.key]) }?.name
+    }
+
+    nonisolated private static func verifies(_ binary: Data, with keys: [Key]) -> Bool {
+        var code: Int32 = -1
+        var failure: NSError?
+        let plain = try? ObjectivePGP.decrypt(binary, verified: &code, certifyWithRootKey: false,
+                                              using: keys, passphraseForKey: nil, decryptionError: &failure)
+        return plain != nil && failure == nil && code == 0
     }
 
     static func eraseAllStorage() {

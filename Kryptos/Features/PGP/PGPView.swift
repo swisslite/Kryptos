@@ -71,7 +71,7 @@ struct PGPView: View {
                 Image(systemName: "key.horizontal.fill")
                     .font(.system(size: 20, weight: .semibold)).foregroundStyle(KTheme.accent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("YOUR KEY — TAP TO MANAGE").font(.kLabel()).foregroundStyle(KTheme.textSecondary)
+                    Text("YOUR KEY").font(.kLabel()).foregroundStyle(KTheme.textSecondary)
                     Text(pgp.currentIdentity?.name ?? String(localized: "My key")).font(.kHeadline()).foregroundStyle(KTheme.textPrimary)
                         .lineLimit(1)
                     Text(pgp.currentIdentity?.fingerprint ?? "").font(.kMono()).foregroundStyle(KTheme.textSecondary)
@@ -156,7 +156,9 @@ struct PGPView: View {
     private func verificationBanner(_ v: PGPVerification) -> some View {
         let (icon, color, text): (String, Color, LocalizedStringKey) = {
             switch v {
-            case .verified: return ("checkmark.seal.fill", Color(red: 0.2, green: 0.72, blue: 0.45), "Signature verified — from a saved recipient.")
+            case .verified(let signer):
+                return ("checkmark.seal.fill", Color(red: 0.2, green: 0.72, blue: 0.45),
+                        signer.isEmpty ? "Signature verified — from a saved recipient." : "Signature verified: \(signer)")
             case .unverified: return ("exclamationmark.triangle.fill", Color(red: 0.85, green: 0.6, blue: 0.1), "Decrypted, but the signature is unverified — add the sender to Recipients to verify.")
             }
         }()
@@ -315,20 +317,33 @@ private struct PGPKeysView: View {
     }
 
     private var createCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let algoTitle = Text("Algorithm").foregroundStyle(KTheme.textPrimary)
+        let algoPicker = Picker("Algorithm", selection: $algo) {
+            ForEach(PGPAlgo.allCases) { Text(verbatim: $0.token).tag($0) }
+        }
+        .pickerStyle(.menu).labelsHidden().tint(KTheme.accent)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+        return VStack(alignment: .leading, spacing: 12) {
             Text("CREATE A NEW KEY").font(.kLabel()).foregroundStyle(KTheme.textSecondary)
             TextField("Name (e.g. Alice)", text: $name).padding(12).background(FieldBackground())
             TextField("Email (optional)", text: $email).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .padding(12).background(FieldBackground())
-            Picker("Algorithm", selection: $algo) {
-                ForEach(PGPAlgo.allCases) { Text($0.title).tag($0) }
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    algoTitle
+                    Spacer(minLength: 8)
+                    algoPicker
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    algoTitle
+                    algoPicker
+                }
             }
-            .pickerStyle(.menu).tint(KTheme.accent)
             Button {
                 pgp.generate(name: name.trimmingCharacters(in: .whitespaces), email: email.trimmingCharacters(in: .whitespaces), algo: algo)
                 name = ""; email = ""
             } label: {
-                Label(pgp.busy ? "Generating…" : "Generate key", systemImage: "plus")
+                Label(pgp.busy ? "Generating…" : "Generate", systemImage: "plus")
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(pgp.busy)
@@ -344,7 +359,7 @@ private struct PGPKeysView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ident.name).font(.kHeadline()).foregroundStyle(KTheme.textPrimary).lineLimit(1)
                     if let known = PGPAlgo.matching(label: ident.algo) {
-                        Text(known.title).font(.kLabel()).foregroundStyle(KTheme.textSecondary)
+                        Text(verbatim: known.token).font(.kLabel()).foregroundStyle(KTheme.textSecondary)
                     } else {
                         Text(verbatim: ident.algo).font(.kLabel()).foregroundStyle(KTheme.textSecondary)
                     }

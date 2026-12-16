@@ -15,6 +15,7 @@ struct InterfaceView: View {
                     Text("Automatic").tag("auto")
                     Text(verbatim: "Deutsch").tag("de")
                     Text(verbatim: "English").tag("en")
+                    Text(verbatim: "Español").tag("es")
                     Text(verbatim: "Português (Brasil)").tag("pt")
                     Text(verbatim: "Русский").tag("ru")
                     Text(verbatim: "فارسی").tag("fa")
@@ -22,8 +23,6 @@ struct InterfaceView: View {
                 }
             } header: {
                 Text("Appearance")
-            } footer: {
-                Text("Automatic follows the system. A new language applies the next time Kryptos starts.")
             }
 
             if settings.uiLanguage != AppLanguage.launchLanguage {
@@ -48,16 +47,6 @@ struct InterfaceView: View {
                 }
             } header: {
                 Text("Tab bar")
-            } footer: {
-                Text("Tabs you switch off disappear from the bottom bar.")
-            }
-
-            Section {
-                Toggle("Kryptos mark on the keyboard", isOn: $settings.keyboardShield)
-            } header: {
-                Text("Keyboard")
-            } footer: {
-                Text("Shows the mark in the bar above the keys.")
             }
         }
         .navigationTitle("Interface")

@@ -1,0 +1,5 @@
+IMPORTANT: For stego modes and encryption to work correctly, all chat participants must update the app.
+
+Spanish language support. Optimization for Fold devices. Automatic contact selection for encryption. Group support (groups are currently in beta). File encryption support (can be enabled in the keyboard settings). Optimized chat history storage. Key comparison option in chats. Updated libraries.
+
+Other fixes and changes.

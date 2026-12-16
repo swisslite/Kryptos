@@ -12,15 +12,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,7 +47,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Favorite
@@ -75,12 +68,14 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -97,7 +92,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.ImageBitmap
@@ -115,10 +109,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.kryptos.android.files.overwrite
 import com.kryptos.android.R
 import com.kryptos.android.security.AppLock
 import com.kryptos.android.security.launchFromApp
@@ -128,6 +124,7 @@ import com.kryptos.android.core.LetterStego
 import com.kryptos.android.core.SmartTextStego
 import com.kryptos.android.core.StegoLanguage
 import com.kryptos.android.core.StegoMode
+import com.kryptos.android.core.TaskQueue
 import com.kryptos.android.core.TextStego
 import com.kryptos.android.keyboard.VoiceInput
 import com.kryptos.android.pgp.PgpService
@@ -142,21 +139,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class SettingsPage {
-    Interface, Root, Privacy, AppCode, Panic, Stego, Keyboard, KeyboardLangs, KeyboardApps,
+    Interface, Root, Privacy, AppCode, Panic, OverlayApps, OverlayAppsPick, Stego, Keyboard, KeyboardLangs, KeyboardApps,
     KeyboardAppsPick, KeyBackup, Donate,
-    HowTo, HowToKeys, HowToSetup, Faq, About, Developer, Danger }
+    HowTo, HowToKeys, HowToSetup, Faq, About, Developer }
 
 private val kbLanguageCatalog =
     listOf(
         "de" to R.string.lang_de, "en" to R.string.lang_en,
-        "pt" to R.string.lang_pt, "ru" to R.string.lang_ru,
-        "fa" to R.string.lang_fa, "zh" to R.string.lang_zh,
+        "es" to R.string.lang_es, "pt" to R.string.lang_pt,
+        "ru" to R.string.lang_ru, "fa" to R.string.lang_fa,
+        "zh" to R.string.lang_zh,
     )
 
 private val vibrationOptions = listOf(
     AppSettingsStore.Vibration.LIGHT to R.string.vibration_light,
     AppSettingsStore.Vibration.MEDIUM to R.string.vibration_medium,
     AppSettingsStore.Vibration.STRONG to R.string.vibration_strong,
+)
+
+private val keyDimensionOptions = listOf(
+    AppSettingsStore.KeyDimensions.SMALL to R.string.key_text_small,
+    AppSettingsStore.KeyDimensions.MEDIUM to R.string.key_text_medium,
+    AppSettingsStore.KeyDimensions.LARGE to R.string.key_text_large,
 )
 
 private val keySizeOptions = listOf(
@@ -178,21 +182,27 @@ private val voiceEngineOptions = listOf(
 private fun pageDepth(page: SettingsPage): Int = when (page) {
     SettingsPage.Root -> 0
     SettingsPage.KeyboardLangs, SettingsPage.KeyboardApps, SettingsPage.Panic, SettingsPage.AppCode,
-    SettingsPage.HowToKeys, SettingsPage.HowToSetup -> 2
-    SettingsPage.KeyboardAppsPick -> 3
+    SettingsPage.OverlayApps, SettingsPage.HowToKeys, SettingsPage.HowToSetup -> 2
+    SettingsPage.KeyboardAppsPick, SettingsPage.OverlayAppsPick -> 3
     else -> 1
 }
 
 private fun parentPage(page: SettingsPage): SettingsPage = when (page) {
     SettingsPage.KeyboardLangs, SettingsPage.KeyboardApps -> SettingsPage.Keyboard
     SettingsPage.KeyboardAppsPick -> SettingsPage.KeyboardApps
-    SettingsPage.Panic, SettingsPage.AppCode -> SettingsPage.Privacy
+    SettingsPage.OverlayAppsPick -> SettingsPage.OverlayApps
+    SettingsPage.Panic, SettingsPage.AppCode, SettingsPage.OverlayApps -> SettingsPage.Privacy
     SettingsPage.HowToKeys, SettingsPage.HowToSetup -> SettingsPage.HowTo
     else -> SettingsPage.Root
 }
 
 @Composable
-fun SettingsScreen(modifier: Modifier = Modifier, homeSignal: Int = 0, onShieldChanged: () -> Unit) {
+fun SettingsScreen(
+    modifier: Modifier = Modifier,
+    homeSignal: Int = 0,
+    onShieldChanged: () -> Unit,
+    onWipe: () -> Unit,
+) {
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf(SettingsPage.Root) }
     LaunchedEffect(Unit) {
@@ -259,19 +269,13 @@ fun SettingsScreen(modifier: Modifier = Modifier, homeSignal: Int = 0, onShieldC
             val depth = { p: SettingsPage ->
                 if (p == SettingsPage.Donate && donateFromDev) 2 else pageDepth(p)
             }
-            if (depth(targetState) > depth(initialState)) {
-                (slideInHorizontally { it } + fadeIn()) togetherWith
-                    (slideOutHorizontally { -it / 3 } + fadeOut())
-            } else {
-                (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
-                    (slideOutHorizontally { it } + fadeOut())
-            }
+            pageTransition(depth(targetState) > depth(initialState))
         },
         label = "settings-nav",
     ) { current ->
         val back = { page = SettingsPage.Root }
         when (current) {
-            SettingsPage.Root -> RootSettings(modifier) {
+            SettingsPage.Root -> RootSettings(modifier, onWipe) {
                 if (it == SettingsPage.Donate) donateFromDev = false
                 page = it
             }
@@ -288,11 +292,11 @@ fun SettingsScreen(modifier: Modifier = Modifier, homeSignal: Int = 0, onShieldC
                 onLockCodeOnly = onLockCodeOnly,
                 openAppCode = { page = SettingsPage.AppCode },
                 openPanic = { page = SettingsPage.Panic },
+                openOverlayApps = { page = SettingsPage.OverlayApps },
             )
             SettingsPage.AppCode -> CodeSettings(
                 modifier,
                 title = stringResource(R.string.appcode_title),
-                description = stringResource(R.string.appcode_desc),
                 newLabel = stringResource(R.string.appcode_new),
                 repeatLabel = stringResource(R.string.appcode_repeat),
                 saveLabel = stringResource(R.string.appcode_save),
@@ -316,7 +320,6 @@ fun SettingsScreen(modifier: Modifier = Modifier, homeSignal: Int = 0, onShieldC
             SettingsPage.Panic -> CodeSettings(
                 modifier,
                 title = stringResource(R.string.panic_title),
-                description = stringResource(R.string.panic_desc),
                 newLabel = stringResource(R.string.panic_new),
                 repeatLabel = stringResource(R.string.panic_repeat),
                 saveLabel = stringResource(R.string.panic_save),
@@ -337,6 +340,19 @@ fun SettingsScreen(modifier: Modifier = Modifier, homeSignal: Int = 0, onShieldC
                 onChanged = { panicSet = it },
                 onBack = { page = SettingsPage.Privacy },
             )
+            SettingsPage.OverlayApps -> OverlayAppsSettings(
+                modifier,
+                onBack = { page = SettingsPage.Privacy },
+                onAdd = { page = SettingsPage.OverlayAppsPick },
+            )
+            SettingsPage.OverlayAppsPick -> AppsPicker(
+                modifier,
+                backLabel = stringResource(R.string.overlay_apps),
+                load = AppSettingsStore::overlayApps,
+                save = AppSettingsStore::setOverlayApps,
+                hidden = LocalContext.current.packageName,
+                onBack = { page = SettingsPage.OverlayApps },
+            )
             SettingsPage.Stego -> StegoSettings(modifier, back)
             SettingsPage.Keyboard -> KeyboardSettings(
                 modifier, back,
@@ -349,7 +365,13 @@ fun SettingsScreen(modifier: Modifier = Modifier, homeSignal: Int = 0, onShieldC
                 onBack = { page = SettingsPage.Keyboard },
                 onAdd = { page = SettingsPage.KeyboardAppsPick },
             )
-            SettingsPage.KeyboardAppsPick -> ComposeAppsPicker(modifier) { page = SettingsPage.KeyboardApps }
+            SettingsPage.KeyboardAppsPick -> AppsPicker(
+                modifier,
+                backLabel = stringResource(R.string.settings_kb_composeapps),
+                load = AppSettingsStore::composeAutoApps,
+                save = AppSettingsStore::setComposeAutoApps,
+                onBack = { page = SettingsPage.KeyboardApps },
+            )
             SettingsPage.KeyBackup -> KeyBackupSettings(modifier, back)
             SettingsPage.Donate -> DonateSettings(
                 modifier,
@@ -371,13 +393,14 @@ fun SettingsScreen(modifier: Modifier = Modifier, homeSignal: Int = 0, onShieldC
                 donateFromDev = true
                 page = SettingsPage.Donate
             }
-            SettingsPage.Danger -> DangerSettings(modifier, back)
         }
     }
 }
 
 @Composable
-private fun RootSettings(modifier: Modifier, open: (SettingsPage) -> Unit) {
+private fun RootSettings(modifier: Modifier, onWipe: () -> Unit, open: (SettingsPage) -> Unit) {
+    var confirmWipe by remember { mutableStateOf(false) }
+
     KScreen(stringResource(R.string.tab_settings), modifier) {
         GlassCard(padding = 14.dp, spacing = 2.dp) {
             SettingsTile(stringResource(R.string.settings_interface), Icons.Default.Palette) {
@@ -432,12 +455,22 @@ private fun RootSettings(modifier: Modifier, open: (SettingsPage) -> Unit) {
 
         GlassCard(padding = 14.dp, spacing = 2.dp) {
             SettingsTile(
-                stringResource(R.string.settings_erase_row), Icons.Default.DeleteForever,
-                tile = K.danger, textColor = K.danger,
-            ) { open(SettingsPage.Danger) }
+                stringResource(R.string.settings_wipe_all), Icons.Default.Delete,
+                tile = K.danger, textColor = K.danger, chevron = false,
+            ) { confirmWipe = true }
         }
         Spacer(Modifier.height(8.dp))
 
+    }
+
+    if (confirmWipe) {
+        ConfirmDialog(
+            title = stringResource(R.string.wipe_all_title),
+            text = stringResource(R.string.wipe_all_text),
+            confirmLabel = stringResource(R.string.wipe_confirm),
+            onConfirm = onWipe,
+            onDismiss = { confirmWipe = false },
+        )
     }
 }
 
@@ -445,7 +478,6 @@ private fun RootSettings(modifier: Modifier, open: (SettingsPage) -> Unit) {
 private fun InterfaceSettings(modifier: Modifier, onBack: () -> Unit) {
     val ui by AppSettingsStore.ui.collectAsState()
     val context = LocalContext.current
-    var kbShield by remember { mutableStateOf(AppSettingsStore.keyboardShield) }
 
     KScreen(
         stringResource(R.string.settings_interface), modifier,
@@ -465,9 +497,9 @@ private fun InterfaceSettings(modifier: Modifier, onBack: () -> Unit) {
             CardDivider()
             val langs = listOf(
                 "auto" to R.string.ui_auto, "de" to R.string.lang_de,
-                "en" to R.string.lang_en, "pt" to R.string.lang_pt,
-                "ru" to R.string.lang_ru, "fa" to R.string.lang_fa,
-                "zh" to R.string.lang_zh,
+                "en" to R.string.lang_en, "es" to R.string.lang_es,
+                "pt" to R.string.lang_pt, "ru" to R.string.lang_ru,
+                "fa" to R.string.lang_fa, "zh" to R.string.lang_zh,
             )
             MenuRow(
                 stringResource(R.string.ui_language),
@@ -476,12 +508,14 @@ private fun InterfaceSettings(modifier: Modifier, onBack: () -> Unit) {
                 onPick = {
                     if (langs[it].first != ui.language) {
                         AppSettingsStore.uiLanguage = langs[it].first
+                        com.kryptos.android.KryptosApp.scope.launch(Dispatchers.Default) {
+                            runCatching { SignalService.relocalizeProfileNames() }
+                        }
                         (context as? android.app.Activity)?.recreate()
                     }
                 },
             )
         }
-        FooterText(stringResource(R.string.ui_appearance_footer))
 
         SectionHeader(stringResource(R.string.ui_tabs))
         GlassCard(spacing = 4.dp) {
@@ -498,89 +532,9 @@ private fun InterfaceSettings(modifier: Modifier, onBack: () -> Unit) {
                 )
             }
         }
-        FooterText(stringResource(R.string.ui_tabs_footer))
 
-        SectionHeader(stringResource(R.string.settings_keyboard))
-        GlassCard(spacing = 4.dp) {
-            ToggleRow(stringResource(R.string.settings_kb_shield), kbShield, onChange = {
-                kbShield = it; AppSettingsStore.keyboardShield = it
-            })
-        }
-        FooterText(stringResource(R.string.ui_keyboard_footer))
         Spacer(Modifier.height(8.dp))
     }
-}
-
-@Composable
-private fun DangerSettings(modifier: Modifier, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<DangerAction?>(null) }
-
-    KScreen(
-        stringResource(R.string.settings_danger), modifier,
-        backLabel = stringResource(R.string.tab_settings), onBack = onBack,
-    ) {
-        GlassCard(padding = 14.dp, spacing = 2.dp) {
-            SettingsTile(
-                stringResource(R.string.settings_wipe_chats), Icons.Default.Delete,
-                tile = K.danger, textColor = K.danger,
-            ) { pending = pending.toggled(DangerAction.CHATS) }
-            DangerConfirm(
-                visible = pending == DangerAction.CHATS,
-                warning = stringResource(R.string.confirm_wipe_chats_text),
-                label = stringResource(R.string.settings_wipe_chats),
-            ) {
-                pending = null
-                scope.launch(Dispatchers.Default + NonCancellable) { SignalService.wipeAllChats() }
-            }
-            CardDivider()
-            SettingsTile(
-                stringResource(R.string.settings_wipe_contacts), Icons.Default.DeleteSweep,
-                tile = K.danger, textColor = K.danger,
-            ) { pending = pending.toggled(DangerAction.CONTACTS) }
-            DangerConfirm(
-                visible = pending == DangerAction.CONTACTS,
-                warning = stringResource(R.string.confirm_wipe_contacts_text),
-                label = stringResource(R.string.settings_wipe_contacts),
-            ) {
-                pending = null
-                scope.launch(Dispatchers.Default + NonCancellable) { SignalService.wipeContactsAndChats() }
-            }
-            CardDivider()
-            SettingsTile(
-                stringResource(R.string.settings_wipe_all), Icons.Default.DeleteForever,
-                tile = K.danger, textColor = K.danger,
-            ) { pending = pending.toggled(DangerAction.ALL) }
-            DangerConfirm(
-                visible = pending == DangerAction.ALL,
-                warning = stringResource(R.string.wipe_all_warning),
-                label = stringResource(R.string.settings_wipe_all),
-            ) {
-                pending = null
-                scope.launch(Dispatchers.Default + NonCancellable) {
-                    com.kryptos.android.security.DataWipe.wipe(context)
-                }
-            }
-        }
-        FooterText(stringResource(R.string.settings_danger_footer))
-        Spacer(Modifier.height(8.dp))
-    }
-}
-
-private enum class DangerAction { CHATS, CONTACTS, ALL }
-
-private fun DangerAction?.toggled(target: DangerAction): DangerAction? =
-    if (this == target) null else target
-
-@Composable
-private fun DangerConfirm(visible: Boolean, warning: String, label: String, onConfirm: () -> Unit) {
-    if (!visible) return
-    Spacer(Modifier.height(6.dp))
-    Banner(warning, BannerKind.Error)
-    Spacer(Modifier.height(4.dp))
-    SecondaryButton(label, Modifier.fillMaxWidth(), danger = true, onClick = onConfirm)
-    Spacer(Modifier.height(2.dp))
 }
 
 @Composable
@@ -589,6 +543,7 @@ private fun SettingsTile(
     icon: ImageVector,
     tile: Color = K.accent,
     textColor: Color = K.textPrimary,
+    chevron: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
@@ -608,8 +563,8 @@ private fun SettingsTile(
             Icon(icon, null, Modifier.size(17.dp), tint = Color.White)
         }
         Spacer(Modifier.width(12.dp))
-        Text(title, fontSize = 16.sp, color = textColor, modifier = Modifier.weight(1f))
-        Text("›", fontSize = 17.sp, color = K.textSecondary)
+        Text(title, color = textColor, modifier = Modifier.weight(1f), autoSize = keepWordsWhole(16.sp))
+        if (chevron) Text("›", fontSize = 17.sp, color = K.textSecondary)
     }
 }
 
@@ -628,6 +583,7 @@ private fun PrivacySettings(
     onLockCodeOnly: (Boolean) -> Unit,
     openAppCode: () -> Unit,
     openPanic: () -> Unit,
+    openOverlayApps: () -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -734,9 +690,10 @@ private fun PrivacySettings(
                 onClick = openPanic,
             )
         }
-        FooterText(stringResource(R.string.codes_row_footer))
 
-        ScreenDecryptSection()
+        val screenService = rememberScreenService()
+        ScreenDecryptSection(screenService)
+        LockOverlaySection(screenService, openOverlayApps)
 
         SectionHeader(stringResource(R.string.clip_section))
         GlassCard(spacing = 4.dp) {
@@ -761,7 +718,6 @@ private fun PrivacySettings(
                 onPick = { clipClear = clearOptions[it].first; AppSettingsStore.clipboardClearSeconds = clearOptions[it].first },
             )
         }
-        FooterText(stringResource(R.string.clip_footer))
 
         SectionHeader(stringResource(R.string.meta_section))
         GlassCard(spacing = 4.dp) {
@@ -778,7 +734,6 @@ private fun PrivacySettings(
 private fun CodeSettings(
     modifier: Modifier,
     title: String,
-    description: String,
     newLabel: String,
     repeatLabel: String,
     saveLabel: String,
@@ -805,9 +760,15 @@ private fun CodeSettings(
     var code by remember { mutableStateOf("") }
     var repeat by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
+    val codeError = if (code.isNotEmpty() && code.length < AppSettingsStore.CODE_MIN_LENGTH) {
+        stringResource(R.string.code_min_length)
+    } else {
+        saveError
+    }
+    val repeatError = if (repeat.isNotEmpty() && !code.startsWith(repeat)) stringResource(R.string.panic_mismatch) else null
 
     KScreen(
         title, modifier,
@@ -823,8 +784,6 @@ private fun CodeSettings(
                     color = if (isSet) K.accent else K.textSecondary,
                 )
             }
-            CardDivider()
-            Text(description, fontSize = 13.sp, lineHeight = 18.sp, color = K.textSecondary)
         }
 
         GlassCard(spacing = 4.dp) {
@@ -836,65 +795,60 @@ private fun CodeSettings(
                 onChange = onLockEnabled,
             )
         }
-        FooterText(stringResource(R.string.code_needs_lock))
 
         SectionHeader(if (isSet) changeHeader else setHeader)
         GlassCard(spacing = 12.dp) {
             FieldLabel(newLabel)
             KTextField(
                 code,
-                { code = it; message = null },
+                { code = it; message = null; saveError = null },
                 password = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                error = codeError,
             )
             FieldLabel(repeatLabel)
             KTextField(
                 repeat,
-                { repeat = it; message = null },
+                { repeat = it; message = null; saveError = null },
                 password = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                error = repeatError,
             )
             PrimaryButton(
                 saveLabel,
                 Modifier.fillMaxWidth(),
-                enabled = code.isNotEmpty() && repeat.isNotEmpty(),
+                enabled = code.length >= AppSettingsStore.CODE_MIN_LENGTH && repeat == code,
                 busy = busy,
             ) {
-                if (code != repeat) {
-                    failed = true
-                    repeat = ""
-                    message = context.getString(R.string.panic_mismatch)
-                } else {
-                    val entered = code
-                    busy = true
-                    message = null
-                    scope.launch {
-                        val result = withContext(Dispatchers.Default + NonCancellable) { onSave(entered) }
-                        busy = false
-                        failed = result != AppSettingsStore.CodeResult.OK
-                        message = when (result) {
-                            AppSettingsStore.CodeResult.OK -> {
-                                code = ""
-                                repeat = ""
-                                onChanged(true)
-                                savedMessage
-                            }
-                            AppSettingsStore.CodeResult.TOO_SHORT -> context.getString(R.string.panic_too_short)
-                            AppSettingsStore.CodeResult.DUPLICATE -> {
-                                code = ""
-                                repeat = ""
-                                context.getString(R.string.code_duplicate)
-                            }
-                            AppSettingsStore.CodeResult.FAILED -> {
-                                code = ""
-                                repeat = ""
-                                context.getString(R.string.code_save_failed)
-                            }
+                val entered = code
+                busy = true
+                message = null
+                saveError = null
+                scope.launch {
+                    val result = withContext(Dispatchers.Default + NonCancellable) { onSave(entered) }
+                    busy = false
+                    when (result) {
+                        AppSettingsStore.CodeResult.OK -> {
+                            code = ""
+                            repeat = ""
+                            onChanged(true)
+                            message = savedMessage
+                        }
+                        AppSettingsStore.CodeResult.TOO_SHORT -> saveError = context.getString(R.string.code_min_length)
+                        AppSettingsStore.CodeResult.DUPLICATE -> {
+                            code = ""
+                            repeat = ""
+                            saveError = context.getString(R.string.code_duplicate)
+                        }
+                        AppSettingsStore.CodeResult.FAILED -> {
+                            code = ""
+                            repeat = ""
+                            saveError = context.getString(R.string.code_save_failed)
                         }
                     }
                 }
             }
-            message?.let { Banner(it, if (failed) BannerKind.Error else BannerKind.Success) }
+            message?.let { Banner(it, BannerKind.Success) }
         }
         FooterText(setFooter)
 
@@ -921,7 +875,7 @@ private fun CodeSettings(
                     onChanged(false)
                     code = ""
                     repeat = ""
-                    failed = false
+                    saveError = null
                     message = removedMessage
                 }
             },
@@ -959,10 +913,7 @@ private fun KeyBackupSettings(modifier: Modifier, onBack: () -> Unit) {
         busy = true
         scope.launch {
             val ok = withContext(Dispatchers.IO + NonCancellable) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)
-                        ?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
-                }.getOrDefault(false)
+                runCatching { context.contentResolver.overwrite(uri) { it.write(text.toByteArray(Charsets.UTF_8)) } }.isSuccess
             }
             busy = false
             if (ok) {
@@ -1007,10 +958,6 @@ private fun KeyBackupSettings(modifier: Modifier, onBack: () -> Unit) {
                 exportMessage = null
             })
         }
-        Banner(
-            stringResource(if (backupChats) R.string.backup_chats_on else R.string.backup_warning),
-            BannerKind.Warning,
-        )
         GlassCard(spacing = 10.dp) {
             Text(
                 stringResource(R.string.backup_intro),
@@ -1181,24 +1128,32 @@ private fun KeyBackupSettings(modifier: Modifier, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ScreenDecryptSection() {
+private fun rememberScreenService(): MutableState<Boolean> {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var enabled by remember { mutableStateOf(AppSettingsStore.screenDecrypt) }
-    var blockShots by remember { mutableStateOf(AppSettingsStore.screenDecryptSecure) }
-    var serviceOn by remember { mutableStateOf(false) }
+    val serviceOn = remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        serviceOn = withContext(Dispatchers.Default) { ScreenDecryptService.isSystemEnabled(context) }
+        serviceOn.value = withContext(Dispatchers.Default) { ScreenDecryptService.isSystemEnabled(context) }
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) serviceOn = ScreenDecryptService.isSystemEnabled(context)
+            if (event == Lifecycle.Event.ON_RESUME) serviceOn.value = ScreenDecryptService.isSystemEnabled(context)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    return serviceOn
+}
+
+@Composable
+private fun ScreenDecryptSection(serviceState: MutableState<Boolean>) {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(AppSettingsStore.screenDecrypt) }
+    var blockShots by remember { mutableStateOf(AppSettingsStore.screenDecryptSecure) }
+    var autoContact by remember { mutableStateOf(AppSettingsStore.screenDecryptAutoContact) }
+    var serviceOn by serviceState
 
     val needsService = enabled && !serviceOn
     val pausable by produceState(false, needsService) {
@@ -1207,16 +1162,21 @@ private fun ScreenDecryptSection() {
 
     SectionHeader(stringResource(R.string.screen_section))
     GlassCard(spacing = 4.dp) {
-        ToggleRow(stringResource(R.string.screen_decrypt_toggle), enabled, onChange = {
-            enabled = it
-            AppSettingsStore.screenDecrypt = it
-            if (it) {
-                if (!serviceOn) openAccessibilitySettings(context)
-            } else {
-                ScreenDecryptService.turnOff()
-                serviceOn = false
-            }
-        })
+        ToggleRow(
+            stringResource(R.string.screen_decrypt_toggle),
+            enabled,
+            subtitle = stringResource(R.string.screen_decrypt_toggle_desc),
+            onChange = {
+                enabled = it
+                AppSettingsStore.screenDecrypt = it
+                if (it) {
+                    if (!serviceOn) openAccessibilitySettings(context)
+                } else {
+                    ScreenDecryptService.featuresChanged()
+                    if (!AppSettingsStore.screenOverlay) serviceOn = false
+                }
+            },
+        )
         if (enabled) {
             CardDivider()
             ToggleRow(
@@ -1224,6 +1184,13 @@ private fun ScreenDecryptSection() {
                 blockShots,
                 subtitle = stringResource(R.string.screen_block_screenshots_desc),
                 onChange = { blockShots = it; AppSettingsStore.screenDecryptSecure = it },
+            )
+            CardDivider()
+            ToggleRow(
+                stringResource(R.string.screen_auto_contact),
+                autoContact,
+                subtitle = stringResource(R.string.screen_auto_contact_desc),
+                onChange = { autoContact = it; AppSettingsStore.screenDecryptAutoContact = it },
             )
         }
         if (needsService) {
@@ -1243,30 +1210,89 @@ private fun ScreenDecryptSection() {
             )
         }
     }
-    FooterText(
-        stringResource(
-            if (needsService) R.string.screen_decrypt_service_off else R.string.screen_decrypt_footer
+    if (needsService) FooterText(stringResource(R.string.screen_decrypt_service_off))
+}
+
+@Composable
+private fun LockOverlaySection(serviceState: MutableState<Boolean>, openApps: () -> Unit) {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(AppSettingsStore.screenOverlay) }
+    var sendAfter by remember { mutableStateOf(AppSettingsStore.screenOverlaySendAfter) }
+    var serviceOn by serviceState
+
+    val needsService = enabled && !serviceOn
+    val pausable by produceState(false, needsService) {
+        value = needsService && withContext(Dispatchers.Default) { appPausingAllowed(context) }
+    }
+    val appCount by produceState<Int?>(null) {
+        value = withContext(Dispatchers.IO) { AppSettingsStore.overlayApps().size }
+    }
+
+    GlassCard(spacing = 4.dp) {
+        ToggleRow(
+            stringResource(R.string.overlay_title),
+            enabled,
+            subtitle = stringResource(R.string.overlay_desc),
+            onChange = {
+                enabled = it
+                AppSettingsStore.screenOverlay = it
+                if (it && !serviceOn) openAccessibilitySettings(context)
+                ScreenDecryptService.featuresChanged()
+                if (!it && !AppSettingsStore.screenDecrypt) serviceOn = false
+            },
         )
-    )
+        if (enabled) {
+            CardDivider()
+            ToggleRow(
+                stringResource(R.string.overlay_sendafter),
+                sendAfter,
+                subtitle = stringResource(R.string.overlay_sendafter_desc),
+                onChange = {
+                    sendAfter = it
+                    AppSettingsStore.screenOverlaySendAfter = it
+                    ScreenDecryptService.featuresChanged()
+                },
+            )
+            CardDivider()
+            NavRow(
+                stringResource(R.string.overlay_apps),
+                icon = Icons.Default.Apps,
+                value = appCount?.toString(),
+                onClick = openApps,
+            )
+        }
+        if (needsService) {
+            CardDivider()
+            NavRow(
+                stringResource(R.string.screen_decrypt_enable_service),
+                icon = Icons.Default.Accessibility,
+                onClick = { openAccessibilitySettings(context) },
+            )
+        }
+        if (pausable) {
+            CardDivider()
+            NavRow(
+                stringResource(R.string.screen_decrypt_keep_running),
+                icon = Icons.Default.Apps,
+                onClick = { openAppDetails(context) },
+            )
+        }
+    }
+    if (needsService) FooterText(stringResource(R.string.screen_decrypt_service_off))
 }
 
 private fun openAccessibilitySettings(context: Context) {
-    runCatching {
-        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        AppLock.onOwnScreen()
-    }
+    openSystemSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
 }
 
 private fun openAppDetails(context: Context) {
-    runCatching {
-        context.startActivity(
-            Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", context.packageName, null),
-            ),
-        )
-        AppLock.onOwnScreen()
-    }
+    openSystemSettings(
+        context,
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        ),
+    )
 }
 
 private fun appPausingAllowed(context: Context): Boolean =
@@ -1305,9 +1331,9 @@ private fun StegoSettings(modifier: Modifier, onBack: () -> Unit) {
                 CardDivider()
                 val langs = listOf(
                     "auto" to R.string.ui_auto, "german" to R.string.lang_de,
-                    "english" to R.string.lang_en, "portuguese" to R.string.lang_pt,
-                    "russian" to R.string.lang_ru, "persian" to R.string.lang_fa,
-                    "chinese" to R.string.lang_zh,
+                    "english" to R.string.lang_en, "spanish" to R.string.lang_es,
+                    "portuguese" to R.string.lang_pt, "russian" to R.string.lang_ru,
+                    "persian" to R.string.lang_fa, "chinese" to R.string.lang_zh,
                 )
                 MenuRow(
                     stringResource(R.string.settings_stego_lang),
@@ -1342,6 +1368,8 @@ private fun StegoSettings(modifier: Modifier, onBack: () -> Unit) {
                     fontSize = 13.sp, lineHeight = 18.sp,
                     fontFamily = FontFamily.Monospace,
                     color = K.textPrimary,
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.ContentOrLtr),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             FooterText(
@@ -1367,6 +1395,7 @@ private fun stegoLanguageOf(langKey: String): StegoLanguage = when (langKey) {
     "chinese" -> StegoLanguage.CHINESE
     "persian" -> StegoLanguage.PERSIAN
     "portuguese" -> StegoLanguage.PORTUGUESE
+    "spanish" -> StegoLanguage.SPANISH
     else -> StegoLanguage.forSystem()
 }
 
@@ -1417,6 +1446,7 @@ private fun KeyboardSettings(
 
     var kbAutoDecrypt by remember { mutableStateOf(AppSettingsStore.keyboardAutoDecrypt) }
     var kbSendAfter by remember { mutableStateOf(AppSettingsStore.keyboardSendAfterEncrypt) }
+    var kbFiles by remember { mutableStateOf(AppSettingsStore.keyboardFiles) }
     var kbHaptics by remember { mutableStateOf(AppSettingsStore.keyboardHaptics) }
     var kbVibration by remember { mutableStateOf(AppSettingsStore.keyboardVibration) }
     var kbSounds by remember { mutableStateOf(AppSettingsStore.keyboardSounds) }
@@ -1424,6 +1454,7 @@ private fun KeyboardSettings(
     var kbComposeToggle by remember { mutableStateOf(AppSettingsStore.keyboardComposeToggle) }
     var kbFieldSize by remember { mutableStateOf(AppSettingsStore.keyboardFieldSize) }
     var kbKeySize by remember { mutableStateOf(AppSettingsStore.keyboardKeySize) }
+    var kbKeyDimensions by remember { mutableStateOf(AppSettingsStore.keyboardKeyDimensions) }
     var kbKeyPreview by remember { mutableStateOf(AppSettingsStore.keyboardKeyPreview) }
     val kbComposeAuto = AppSettingsStore.keyboardComposeAuto
     var secureKb by remember { mutableStateOf(AppSettingsStore.secureKeyboard) }
@@ -1458,12 +1489,7 @@ private fun KeyboardSettings(
             NavRow(
                 stringResource(R.string.settings_enable_keyboard),
                 icon = Icons.Default.Keyboard,
-                onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-                        AppLock.onOwnScreen()
-                    }
-                },
+                onClick = { openSystemSettings(context, Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
             )
             CardDivider()
             NavRow(
@@ -1502,8 +1528,24 @@ private fun KeyboardSettings(
             )
         )
 
+        GlassCard(spacing = 4.dp) {
+            ToggleRow(stringResource(R.string.settings_kb_files), kbFiles, onChange = {
+                kbFiles = it; AppSettingsStore.keyboardFiles = it
+            })
+        }
+
         SectionHeader(stringResource(R.string.kb_keys_section))
         GlassCard(spacing = 4.dp) {
+            MenuRow(
+                stringResource(R.string.settings_kb_keydimensions),
+                keyDimensionOptions.map { stringResource(it.second) },
+                keyDimensionOptions.indexOfFirst { it.first == kbKeyDimensions }.coerceAtLeast(0),
+                onPick = { i ->
+                    kbKeyDimensions = keyDimensionOptions[i].first
+                    AppSettingsStore.keyboardKeyDimensions = kbKeyDimensions
+                },
+            )
+            CardDivider()
             MenuRow(
                 stringResource(R.string.settings_kb_keysize),
                 keySizeOptions.map { stringResource(it.second) },
@@ -1550,7 +1592,6 @@ private fun KeyboardSettings(
             CardDivider()
             NavRow(stringResource(R.string.kb_forget_words), onClick = { confirmForget = true })
         }
-        FooterText(stringResource(R.string.settings_kb_suggestions_desc))
 
         if (confirmForget) {
             ConfirmDialog(
@@ -1631,7 +1672,6 @@ private fun KeyboardSettings(
                 kbSounds = it; AppSettingsStore.keyboardSounds = it
             })
         }
-        FooterText(stringResource(R.string.kb_feedback_footer))
 
         SectionHeader(stringResource(R.string.kb_field_section))
         GlassCard(spacing = 4.dp) {
@@ -1675,19 +1715,19 @@ private fun KeyboardSettings(
 
 private class AppEntry(val pkg: String, val label: String)
 
+private val appListWrites = TaskQueue("kryptos-applist")
+
 private fun appOrder(): Comparator<AppEntry> {
     val collator = java.text.Collator.getInstance()
     return Comparator { a, b -> collator.compare(a.label, b.label) }
 }
 
 private fun openAppSettings(context: Context) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        AppLock.onOwnScreen()
-    }
+    openSystemSettings(
+        context,
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
 }
 
 private fun launchableApps(context: Context): List<AppEntry> {
@@ -1735,21 +1775,7 @@ private fun AppIcon(pkg: String, size: Dp = 34.dp) {
 
 @Composable
 private fun ComposeAppsSettings(modifier: Modifier, onBack: () -> Unit, onAdd: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(AppSettingsStore.keyboardComposeAuto) }
-    var packages by remember { mutableStateOf(AppSettingsStore.composeAutoApps()) }
-    var entries by remember { mutableStateOf<List<AppEntry>?>(null) }
-
-    LaunchedEffect(packages) {
-        val resolved = withContext(Dispatchers.IO) { resolveApps(context, packages) }
-        val alive = resolved.map { it.pkg }.toSet()
-        if (alive != packages) {
-            withContext(Dispatchers.IO) { AppSettingsStore.setComposeAutoApps(alive) }
-            packages = alive
-        }
-        entries = resolved
-    }
 
     KScreen(
         stringResource(R.string.settings_kb_composeapps), modifier,
@@ -1763,72 +1789,101 @@ private fun ComposeAppsSettings(modifier: Modifier, onBack: () -> Unit, onAdd: (
         }
         FooterText(stringResource(R.string.settings_kb_composeapps_footer))
 
-        if (enabled) {
-            val list = entries
-            GlassCard(spacing = 4.dp) {
-                if (list.isNullOrEmpty()) {
-                    Text(
-                        stringResource(R.string.settings_kb_composeapps_empty),
-                        fontSize = 14.sp, color = K.textSecondary,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                } else {
-                    list.forEachIndexed { i, entry ->
-                        if (i > 0) CardDivider()
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AppIcon(entry.pkg)
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                entry.label,
-                                fontSize = 15.sp, color = K.textPrimary,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            GlassIconButton(
-                                Icons.Default.Close,
-                                stringResource(R.string.delete),
-                                size = 34.dp, tint = K.danger,
-                            ) {
-                                val next = packages - entry.pkg
-                                packages = next
-                                scope.launch(Dispatchers.IO + NonCancellable) {
-                                    AppSettingsStore.setComposeAutoApps(next)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            SecondaryButton(
-                stringResource(R.string.settings_kb_composeapps_add),
-                Modifier.fillMaxWidth(),
-                icon = Icons.Default.Add,
-                onClick = onAdd,
-            )
-        }
+        if (enabled) ChosenApps(AppSettingsStore::composeAutoApps, AppSettingsStore::setComposeAutoApps, onAdd)
         Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
-private fun ComposeAppsPicker(modifier: Modifier, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var apps by remember { mutableStateOf<List<AppEntry>?>(null) }
-    var selected by remember { mutableStateOf(AppSettingsStore.composeAutoApps()) }
+private fun OverlayAppsSettings(modifier: Modifier, onBack: () -> Unit, onAdd: () -> Unit) {
+    KScreen(
+        stringResource(R.string.overlay_apps), modifier,
+        backLabel = stringResource(R.string.settings_privacy), onBack = onBack,
+    ) {
+        ChosenApps(AppSettingsStore::overlayApps, AppSettingsStore::setOverlayApps, onAdd)
+        Spacer(Modifier.height(8.dp))
+    }
+}
 
-    LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) { launchableApps(context) }
+@Composable
+private fun ChosenApps(load: () -> Set<String>, save: (Set<String>) -> Unit, onAdd: () -> Unit) {
+    val context = LocalContext.current
+    var packages by remember { mutableStateOf(load()) }
+    var entries by remember { mutableStateOf<List<AppEntry>?>(null) }
+
+    LaunchedEffect(packages) {
+        val resolved = withContext(Dispatchers.IO) { resolveApps(context, packages) }
+        val alive = resolved.map { it.pkg }.toSet()
+        if (alive != packages) {
+            appListWrites.execute { save(alive) }
+            packages = alive
+        }
+        entries = resolved
     }
 
-    KLazyScreen(
-        stringResource(R.string.settings_kb_composeapps_add), modifier,
-        backLabel = stringResource(R.string.settings_kb_composeapps), onBack = onBack,
-    ) {
+    val list = entries
+    GlassCard(spacing = 4.dp) {
+        if (list.isNullOrEmpty()) {
+            Text(
+                stringResource(R.string.apps_empty),
+                fontSize = 14.sp, color = K.textSecondary,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        } else {
+            list.forEachIndexed { i, entry ->
+                if (i > 0) CardDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppIcon(entry.pkg)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        entry.label,
+                        fontSize = 15.sp, color = K.textPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    GlassIconButton(
+                        Icons.Default.Close,
+                        stringResource(R.string.delete),
+                        size = 34.dp, tint = K.danger,
+                    ) {
+                        val next = packages - entry.pkg
+                        packages = next
+                        appListWrites.execute { save(next) }
+                    }
+                }
+            }
+        }
+    }
+    SecondaryButton(
+        stringResource(R.string.apps_add),
+        Modifier.fillMaxWidth(),
+        icon = Icons.Default.Add,
+        onClick = onAdd,
+    )
+}
+
+@Composable
+private fun AppsPicker(
+    modifier: Modifier,
+    backLabel: String,
+    load: () -> Set<String>,
+    save: (Set<String>) -> Unit,
+    hidden: String? = null,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    var apps by remember { mutableStateOf<List<AppEntry>?>(null) }
+    var selected by remember { mutableStateOf(load()) }
+
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) { launchableApps(context).filter { it.pkg != hidden } }
+    }
+
+    KLazyScreen(stringResource(R.string.apps_add), modifier, backLabel = backLabel, onBack = onBack) {
         val list = apps
         if (list == null) {
             item {
@@ -1846,9 +1901,7 @@ private fun ComposeAppsPicker(modifier: Modifier, onBack: () -> Unit) {
                             .quietClickable {
                                 val next = if (checked) selected - entry.pkg else selected + entry.pkg
                                 selected = next
-                                scope.launch(Dispatchers.IO + NonCancellable) {
-                                    AppSettingsStore.setComposeAutoApps(next)
-                                }
+                                appListWrites.execute { save(next) }
                             }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1923,10 +1976,10 @@ private val howToSetupSteps = listOf(
 private val howToTopics = listOf(
     R.string.howto_chat_title to R.string.howto_chat_text,
     R.string.howto_kbd_title to R.string.howto_kbd_text,
-    R.string.howto_pwd_title to R.string.howto_pwd_text,
-    R.string.howto_photo_title to R.string.howto_photo_text,
     R.string.howto_screen_title to R.string.howto_screen_text,
+    R.string.howto_pwd_title to R.string.howto_pwd_text,
     R.string.howto_pgp_title to R.string.howto_pgp_text,
+    R.string.howto_photo_title to R.string.howto_photo_text,
 )
 
 private val howToNotes = listOf(
@@ -1937,7 +1990,6 @@ private val faqItems = listOf(
     R.string.faq_q13 to R.string.faq_a13,
     R.string.faq_q1 to R.string.faq_a1,
     R.string.faq_q2 to R.string.faq_a2,
-    R.string.faq_q24 to R.string.faq_a24,
     R.string.faq_q14 to R.string.faq_a14,
     R.string.faq_q3 to R.string.faq_a3,
     R.string.faq_q22 to R.string.faq_a22,
@@ -1981,15 +2033,12 @@ private fun LazyListScope.howToWalkthrough(intro: Int, steps: List<Triple<Int, I
                     stringResource(step.second),
                     fontSize = 14.sp, lineHeight = 20.sp, color = K.textSecondary,
                 )
-                Image(
+                ShotImage(
                     painterResource(step.third),
-                    contentDescription = null,
+                    key = step.third,
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .heightIn(max = 380.dp)
-                        .clip(RoundedCornerShape(KShape.cornerSmall))
-                        .border(1.dp, K.hairline, RoundedCornerShape(KShape.cornerSmall)),
-                    contentScale = ContentScale.Fit,
+                        .heightIn(max = 380.dp),
                 )
             }
         }
@@ -2036,9 +2085,15 @@ internal fun HowToSettings(
         }
 
         GlassCard(spacing = 0.dp) {
-            NavRow(stringResource(R.string.howto_keys_title), openKeys)
+            NavRow(
+                stringResource(R.string.howto_keys_nav), openKeys,
+                titleHead = stringResource(R.string.howto_keys_title),
+            )
             CardDivider()
-            NavRow(stringResource(R.string.howto_setup_title), openSetup)
+            NavRow(
+                stringResource(R.string.howto_setup_nav), openSetup,
+                titleHead = stringResource(R.string.howto_setup_title),
+            )
         }
 
         howToTopics.forEach { (title, text) ->
@@ -2318,7 +2373,6 @@ private fun AboutSettings(modifier: Modifier, onBack: () -> Unit) {
                 openLink(context, "https://github.com/swisslite/Kryptos")
             }
         }
-        FooterText(stringResource(R.string.about_source_footer))
 
         SectionHeader(stringResource(R.string.about_website))
         GlassCard(spacing = 4.dp) {
@@ -2343,7 +2397,7 @@ private fun DeveloperSettings(modifier: Modifier, onBack: () -> Unit, openDonate
                 openLink(context, "https://datakeeper.pages.dev")
             }
             CardDivider()
-            AboutLinkRow(Icons.Default.Email, "Email", "datakeepers@proton.me") {
+            AboutLinkRow(Icons.Default.Email, stringResource(R.string.about_email), "datakeepers@proton.me") {
                 openLink(context, "mailto:datakeepers@proton.me")
             }
             CardDivider()
@@ -2418,7 +2472,13 @@ private fun AboutLinkRow(
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(label, fontSize = 13.sp, color = K.textSecondary)
-            Text(value, fontSize = 17.sp, lineHeight = 22.sp, color = K.textPrimary)
+            Text(
+                value,
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                color = K.textPrimary,
+                style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+            )
         }
         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp), tint = K.textSecondary)
     }

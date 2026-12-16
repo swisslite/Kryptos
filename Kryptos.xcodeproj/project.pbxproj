@@ -20,6 +20,10 @@
 		0000000000000000000005F1 /* SharedSignalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000005F0 /* SharedSignalStore.swift */; };
 		000000000000000000000603 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000602 /* SharedStore.swift */; };
 		000000000000000000000605 /* MessageLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000604 /* MessageLinks.swift */; };
+		000000000000000000000607 /* HistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000606 /* HistoryStore.swift */; };
+		000000000000000000000609 /* PeerSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000608 /* PeerSessions.swift */; };
+		00000000000000000000060B /* FileVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000060A /* FileVault.swift */; };
+		00000000000000000000060D /* Groups.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000060C /* Groups.swift */; };
 		000000000000000000000610 /* KryptosKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 000000000000000000000510 /* KryptosKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -34,14 +38,25 @@
 		0000000000000000000005F0 /* SharedSignalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SharedSignalStore.swift; path = Kryptos/Model/SharedSignalStore.swift; sourceTree = SOURCE_ROOT; };
 		000000000000000000000602 /* SharedStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SharedStore.swift; path = Kryptos/Model/SharedStore.swift; sourceTree = SOURCE_ROOT; };
 		000000000000000000000604 /* MessageLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MessageLinks.swift; path = Kryptos/Model/MessageLinks.swift; sourceTree = SOURCE_ROOT; };
+		000000000000000000000606 /* HistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HistoryStore.swift; path = Kryptos/Model/HistoryStore.swift; sourceTree = SOURCE_ROOT; };
+		000000000000000000000608 /* PeerSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PeerSessions.swift; path = Kryptos/Model/PeerSessions.swift; sourceTree = SOURCE_ROOT; };
+		00000000000000000000060A /* FileVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FileVault.swift; path = Kryptos/Model/FileVault.swift; sourceTree = SOURCE_ROOT; };
+		00000000000000000000060C /* Groups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Groups.swift; path = Kryptos/Model/Groups.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		000000000000000000000080 /* Kryptos */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Kryptos; sourceTree = "<group>"; };
+		000000000000000000000080 /* Kryptos */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (000000000000000000000081 /* Exceptions */, ); path = Kryptos; sourceTree = "<group>"; };
 		000000000000000000000550 /* KryptosKeyboard */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (000000000000000000000551 /* Exceptions */, ); path = KryptosKeyboard; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		000000000000000000000081 /* Exceptions */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 000000000000000000000040 /* Kryptos */;
+		};
 		000000000000000000000551 /* Exceptions */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
@@ -177,12 +192,13 @@
 				"zh-Hans",
 				fa,
 				pt,
+				es,
 			);
 			mainGroup = 000000000000000000000010;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				000000000000000000000100 /* XCLocalSwiftPackageReference "CipherCore" */,
-				000000000000000000000200 /* XCLocalSwiftPackageReference "swift" */,
+				000000000000000000000200 /* XCLocalSwiftPackageReference "libsignal" */,
 				000000000000000000000300 /* XCLocalSwiftPackageReference "ObjectivePGP" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -233,6 +249,10 @@
 				0000000000000000000005F1 /* SharedSignalStore.swift in Sources */,
 				000000000000000000000603 /* SharedStore.swift in Sources */,
 				000000000000000000000605 /* MessageLinks.swift in Sources */,
+				000000000000000000000607 /* HistoryStore.swift in Sources */,
+				000000000000000000000609 /* PeerSessions.swift in Sources */,
+				00000000000000000000060B /* FileVault.swift in Sources */,
+				00000000000000000000060D /* Groups.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -326,15 +346,16 @@
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_ENTITLEMENTS = Kryptos/Kryptos.entitlements;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Kryptos/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scanning QR codes to exchange keys securely.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlocking the Kryptos app.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.4;
+				MARKETING_VERSION = 3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.kryptos.app;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
@@ -366,15 +387,16 @@
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_ENTITLEMENTS = Kryptos/Kryptos.entitlements;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Kryptos/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scanning QR codes to exchange keys securely.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlocking the Kryptos app.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.4;
+				MARKETING_VERSION = 3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.kryptos.app;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
@@ -405,7 +427,7 @@
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_ENTITLEMENTS = KryptosKeyboard/KryptosKeyboard.entitlements;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = KryptosKeyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -414,7 +436,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.4;
+				MARKETING_VERSION = 3.0;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-lc++",
@@ -445,7 +467,7 @@
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_ENTITLEMENTS = KryptosKeyboard/KryptosKeyboard.entitlements;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = KryptosKeyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -454,7 +476,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.4;
+				MARKETING_VERSION = 3.0;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-lc++",
@@ -514,9 +536,9 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = CipherCore;
 		};
-		000000000000000000000200 /* XCLocalSwiftPackageReference "swift" */ = {
+		000000000000000000000200 /* XCLocalSwiftPackageReference "libsignal" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ThirdParty/libsignal/swift;
+			relativePath = ThirdParty/libsignal;
 		};
 		000000000000000000000300 /* XCLocalSwiftPackageReference "ObjectivePGP" */ = {
 			isa = XCLocalSwiftPackageReference;

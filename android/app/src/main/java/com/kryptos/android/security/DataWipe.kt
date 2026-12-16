@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import com.kryptos.android.KryptosApp
 import com.kryptos.android.core.CachePurge
 import com.kryptos.android.keyboard.KryptosImeService
 import com.kryptos.android.keyboard.TypingMemory
@@ -16,28 +17,40 @@ import com.kryptos.android.pgp.PgpService
 import com.kryptos.android.screen.ScreenDecryptService
 import com.kryptos.android.signal.AppSettingsStore
 import com.kryptos.android.signal.SignalService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.io.File
 
 object DataWipe {
     private const val KEYBOARD_SWITCH_WAIT_MS = 3_000L
     private const val KEYBOARD_SWITCH_POLL_MS = 50L
+    private val SWEPT_DIRS = listOf("files", "cache", "no_backup", "shared_prefs", "databases")
+
+    private val count = MutableStateFlow(0)
+    val wipes: StateFlow<Int> = count.asStateFlow()
 
     fun wipe(context: Context) {
         val app = context.applicationContext
+        count.update { it + 1 }
         CachePurge.purgeAll()
         TypingMemory.forgetAll()
         clearClipboard(app)
+        ClipboardGuard.forget()
         ScreenDecryptService.turnOff()
         SignalService.eraseAndReinit {
             PgpService.eraseAllStorage()
-            sweep(app)
             CachePurge.purgeAll()
             TypingMemory.forgetAll()
+            sweep(app)
         }
         runCatching { PgpService.ensureInitialized() }
         runCatching { AppSettingsStore.resealCodes() }
-        releaseKeyboard(app)
         revokeRuntimePermissions(app)
+        KryptosApp.scope.launch(Dispatchers.IO) { releaseKeyboard(app) }
     }
 
     fun restoreKeyboard(context: Context) {
@@ -79,17 +92,9 @@ object DataWipe {
     }
 
     private fun sweep(context: Context) {
-        val data = runCatching { File(context.applicationInfo.dataDir) }.getOrNull()
-        val roots = buildList {
-            add(context.filesDir)
-            add(context.cacheDir)
-            add(context.noBackupFilesDir)
-            context.externalCacheDir?.let { add(it) }
-            context.getExternalFilesDir(null)?.let { add(it) }
-            data?.let { add(File(it, "shared_prefs")); add(File(it, "databases")) }
-        }
-        for (root in roots) {
-            runCatching { root.listFiles()?.forEach { erase(it) } }
+        val data = runCatching { File(context.applicationInfo.dataDir) }.getOrNull() ?: return
+        for (name in SWEPT_DIRS) {
+            runCatching { File(data, name).listFiles()?.forEach { erase(it) } }
         }
     }
 

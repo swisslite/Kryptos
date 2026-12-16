@@ -22,14 +22,14 @@ android {
         applicationId = "com.kryptos.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "2.4"
+        versionCode = 14
+        versionName = "3.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     androidResources {
         localeFilters += listOf(
-            "de", "en", "en-rAU", "en-rCA", "en-rGB", "en-rIN", "fa",
+            "de", "en", "en-rAU", "en-rCA", "en-rGB", "en-rIN", "es", "es-rUS", "fa",
             "pt", "pt-rBR", "pt-rPT", "ru", "zh", "zh-rCN", "zh-rHK", "zh-rTW",
         )
     }
@@ -90,7 +90,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.biometric:biometric:1.1.0")
-    implementation("androidx.fragment:fragment-ktx:1.9.0")
+    implementation("androidx.fragment:fragment-ktx:1.9.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 

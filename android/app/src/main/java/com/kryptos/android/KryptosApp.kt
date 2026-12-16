@@ -1,6 +1,7 @@
 package com.kryptos.android
 
 import android.app.Application
+import com.kryptos.android.files.ImageDecodeService
 import com.kryptos.android.keyboard.EmojiData
 import com.kryptos.android.keyboard.SuggestionEngine
 import com.kryptos.android.security.DataWipe
@@ -19,6 +20,7 @@ class KryptosApp : Application() {
     }
     override fun onCreate() {
         super.onCreate()
+        if (ImageDecodeService.inIsolatedProcess()) return
         SecureStore.init(this)
         runCatching { AppLanguage.applyProcessLocale() }
         Security.removeProvider("BC")
@@ -34,7 +36,9 @@ class KryptosApp : Application() {
             runCatching { EmojiData.migrateLegacy() }
             runCatching { SecureStore.retireLegacyPrefs() }
             runCatching { SecureStore.purgeObsolete() }
-            runCatching { SecureStore.upgradeKeyPolicyIfNeeded() }
+            runCatching { AppSettingsStore.purgeObsolete() }
+            runCatching { SecureStore.resealLegacy() }
+            runCatching { SecureStore.migrateKeyPolicyIfNeeded() }
         }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
     }
 }

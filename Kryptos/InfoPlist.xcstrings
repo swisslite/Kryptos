@@ -16,6 +16,12 @@
             "value": "Scanning QR codes to exchange keys securely."
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear códigos QR para intercambiar claves de forma segura."
+          }
+        },
         "fa": {
           "stringUnit": {
             "state": "translated",
@@ -55,6 +61,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Unlocking the Kryptos app."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloquear la app Kryptos."
           }
         },
         "fa": {

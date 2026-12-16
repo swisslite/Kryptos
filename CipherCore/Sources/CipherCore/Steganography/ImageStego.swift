@@ -183,7 +183,7 @@ public enum ImageStego {
         guard total > saltBits + lengthBits else { throw CipherError.stegoCapacityExceeded }
 
         let salt = randomBytes(PasswordCipher.saltLength)
-        var derived = try Argon2id.derive(password: password, salt: salt,
+        var derived = try Argon2id.derive(password: PasswordForm.canonical(password), salt: salt,
                                           length: PasswordCipher.derivedLength + placementKeyLength)
         defer { Argon2id.zero(&derived) }
         let (key, nonce) = try PasswordCipher.split(derived)
@@ -222,6 +222,10 @@ public enum ImageStego {
     }
 
     public static func reveal(rgba: [UInt8], width: Int, height: Int, password: String) throws -> Data {
+        try PasswordForm.firstMatch(password) { try reveal(rgba: rgba, width: width, height: height, secret: $0) }
+    }
+
+    private static func reveal(rgba: [UInt8], width: Int, height: Int, secret password: String) throws -> Data {
         let list = try candidates(rgba: rgba, width: width, height: height)
         let total = list.count
         guard total > saltBits + lengthBits else { throw CipherError.decryptionFailed }

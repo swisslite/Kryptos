@@ -152,9 +152,8 @@ private struct PrivacySettingsView: View {
                 NavigationLink {
                     LockCodeView(code: LockCodes.app, other: LockCodes.panic, isSet: $appCodeSet,
                                  title: "App passcode",
-                                 explanation: "Opens Kryptos on the lock screen. It can be the only way in, without Face ID.",
                                  newLabel: "New passcode", repeatLabel: "Repeat passcode",
-                                 saveLabel: "Save passcode", setFooter: "At least 4 characters. It must be different from the panic password.",
+                                 saveLabel: "Save passcode", setFooter: "The password must be different from the panic password.",
                                  removeLabel: "Remove app passcode",
                                  removeConfirm: "Remove the app passcode? Unlocking goes back to Face ID or your device passcode; without them the app lock turns off.",
                                  savedMessage: "App passcode saved.", removedMessage: "App passcode removed.",
@@ -170,9 +169,8 @@ private struct PrivacySettingsView: View {
                 NavigationLink {
                     LockCodeView(code: LockCodes.panic, other: LockCodes.app, isSet: $panicSet,
                                  title: "Panic password",
-                                 explanation: "Type it on the lock screen and Kryptos immediately and permanently erases everything, then opens empty like a fresh install.",
                                  newLabel: "New password", repeatLabel: "Repeat password",
-                                 saveLabel: "Save password", setFooter: "At least 4 characters. Pick something you would never type by accident.",
+                                 saveLabel: "Save password", setFooter: "The password must be different from the app password.",
                                  removeLabel: "Remove panic password",
                                  removeConfirm: "Remove the panic password? Typing it will no longer erase anything.",
                                  savedMessage: "Panic password saved.", removedMessage: "Panic password removed.",
@@ -187,8 +185,6 @@ private struct PrivacySettingsView: View {
                 }
             } header: {
                 Text("Lock screen codes")
-            } footer: {
-                Text("The app passcode opens Kryptos; the panic password erases everything.")
             }
 
             Section {
@@ -204,7 +200,7 @@ private struct PrivacySettingsView: View {
             } header: {
                 Text("Clipboard")
             } footer: {
-                Text("“This device only” keeps copied text off your other Apple devices, except your public key. Auto-clear erases it after the chosen time.")
+                Text("With “This device only” on, copied text is not sent to your other Apple devices, except the public key.")
             }
 
             Section {
@@ -212,7 +208,7 @@ private struct PrivacySettingsView: View {
             } header: {
                 Text("Metadata")
             } footer: {
-                Text("Pads Chats and Password to fixed sizes. Not applied to photos or PGP.")
+                Text("Pads “Chats” and “Password” to a fixed length. Makes analysis of the ciphertext harder for outside observers.")
             }
         }
         .navigationTitle("Privacy")
@@ -255,7 +251,6 @@ private struct LockCodeView: View {
     let other: LockCode
     @Binding var isSet: Bool
     let title: LocalizedStringKey
-    let explanation: LocalizedStringKey
     let newLabel: LocalizedStringKey
     let repeatLabel: LocalizedStringKey
     let saveLabel: LocalizedStringKey
@@ -272,7 +267,7 @@ private struct LockCodeView: View {
     @State private var entry = ""
     @State private var confirm = ""
     @State private var message: LocalizedStringKey?
-    @State private var failed = false
+    @State private var saveError: LocalizedStringKey?
     @State private var busy = false
     @State private var confirmRemove = false
     private let lockAvailable = LockGate.canAuthenticate
@@ -285,8 +280,6 @@ private struct LockCodeView: View {
                     Spacer()
                     Text(isSet ? "Set" : "Not set").foregroundStyle(.secondary)
                 }
-            } footer: {
-                Text(explanation)
             }
 
             Section {
@@ -296,22 +289,26 @@ private struct LockCodeView: View {
                 ))
                 .disabled(!lockReady)
             } footer: {
-                Text(lockReady
-                     ? "Codes are typed on the lock screen. Without the app lock it never appears."
-                     : "To use the lock, set a passcode on your device or create an app passcode.")
+                if !lockReady {
+                    Text("To use the lock, set a passcode on your device or create an app passcode.")
+                }
             }
 
             Section {
-                SecureField(newLabel, text: $entry)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField(repeatLabel, text: $confirm)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                codeField(newLabel, text: Binding(
+                    get: { entry },
+                    set: { entry = $0; saveError = nil; message = nil }
+                ), error: entryError)
+                codeField(repeatLabel, text: Binding(
+                    get: { confirm },
+                    set: { confirm = $0; saveError = nil; message = nil }
+                ), error: confirmError)
                 Button(busy ? "Working…" : saveLabel) { save() }
-                    .disabled(busy || entry.isEmpty || confirm.isEmpty)
+                    .disabled(busy || !ready)
                 if let message {
                     Text(message)
                         .font(.footnote)
-                        .foregroundStyle(failed ? KTheme.danger : .secondary)
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 Text(isSet ? changeHeader : setHeader)
@@ -335,6 +332,37 @@ private struct LockCodeView: View {
 
     private var lockReady: Bool { lockAvailable || appCodeSet }
 
+    private var entryError: LocalizedStringKey? {
+        if !entry.isEmpty && entry.count < LockCode.minLength { return "At least 4 characters" }
+        return saveError
+    }
+
+    private var confirmError: LocalizedStringKey? {
+        !confirm.isEmpty && !entry.hasPrefix(confirm) ? "The passwords do not match." : nil
+    }
+
+    private var ready: Bool { entry.count >= LockCode.minLength && entry == confirm }
+
+    private func codeField(_ label: LocalizedStringKey, text: Binding<String>, error: LocalizedStringKey?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SecureField(label, text: text)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(KTheme.danger)
+                    .transition(.opacity)
+            }
+        }
+        .listRowBackground(error.map { _ in
+            ZStack {
+                Color(uiColor: .secondarySystemGroupedBackground)
+                KTheme.danger.opacity(0.1)
+            }
+        })
+        .animation(.easeInOut(duration: 0.18), value: error == nil)
+    }
+
     private func setLock(_ enabled: Bool) {
         settings.applyLock(
             LockGate.resolveLockState(
@@ -345,32 +373,30 @@ private struct LockCodeView: View {
     }
 
     private func save() {
+        guard ready else { return }
         message = nil
-        guard entry == confirm else {
-            failed = true
-            entry = ""
-            confirm = ""
-            message = "The passwords do not match."
-            return
-        }
+        saveError = nil
         let typed = entry
         busy = true
         Task { @MainActor in
             let result = await LockCodes.storeOffMain(typed, into: code, other: other)
             busy = false
-            failed = result != .ok
-            entry = ""
-            confirm = ""
             switch result {
             case .ok:
+                entry = ""
+                confirm = ""
                 isSet = true
                 message = savedMessage
             case .tooShort:
-                message = "Use at least 4 characters."
+                saveError = "At least 4 characters"
             case .duplicate:
-                message = "This is already used as the other code. Choose a different one."
+                entry = ""
+                confirm = ""
+                saveError = "This is already used as the other code. Choose a different one."
             case .failed:
-                message = "Could not save the code."
+                entry = ""
+                confirm = ""
+                saveError = "Could not save the code."
             }
         }
     }
@@ -380,7 +406,7 @@ private struct LockCodeView: View {
         isSet = false
         entry = ""
         confirm = ""
-        failed = false
+        saveError = nil
         message = removedMessage
     }
 }
@@ -407,7 +433,7 @@ private struct StegoSettingsView: View {
                     .pickerStyle(.menu)
                 }
             } footer: {
-                Text("Signal messages are wrapped in ordinary text — Mode decides how that text looks.")
+                Text("Signal messages are wrapped in ordinary text. Increases the message length.")
             }
 
             if settings.chatStegoEnabled {
@@ -436,13 +462,13 @@ private struct StegoSettingsView: View {
     private var exampleFooter: LocalizedStringKey {
         switch settings.chatStegoMode {
         case .words:
-            return "This is how your messages look. The first message to a new contact is longer."
+            return "An ordinary set of words. The text gets longer."
         case .smart:
-            return "Real sentences instead of a word salad, at the cost of a longer text."
+            return "More meaningful text. The text gets noticeably longer."
         case .letters:
             return settings.effectiveLanguage == .chinese
                 ? "A single unbroken run with no punctuation."
-                : "The shortest mode — about half the length of Simple words."
+                : "An ordinary set of letters. The shortest mode by text length."
         }
     }
 
@@ -463,9 +489,9 @@ private struct KeyboardSettingsView: View {
     var body: some View {
         List {
             Section {
-                Toggle("Auto-decrypt on open", isOn: $settings.keyboardAutoDecrypt)
+                Toggle("Auto-decrypt clipboard in keyboard", isOn: $settings.keyboardAutoDecrypt)
             } footer: {
-                Text("The keyboard reveals an encrypted message from the clipboard as it opens.")
+                Text("When you copy an encrypted message, it is automatically decrypted from the clipboard and shown on the keyboard.")
             }
 
             Section {
@@ -483,6 +509,16 @@ private struct KeyboardSettingsView: View {
             }
 
             Section {
+                Toggle("Files button", isOn: $settings.keyboardFiles)
+            }
+
+            Section {
+                Picker("Key size", selection: $settings.keyboardKeyDimensions) {
+                    ForEach(KeyboardConfig.KeyDimensions.allCases, id: \.self) { size in
+                        Text(size.title).tag(size)
+                    }
+                }
+                .pickerStyle(.menu)
                 Picker("Key text size", selection: $settings.keyboardKeySize) {
                     ForEach(KeyboardConfig.KeySize.allCases, id: \.self) { size in
                         Text(size.title).tag(size)
@@ -493,7 +529,7 @@ private struct KeyboardSettingsView: View {
             } header: {
                 Text("keys.section")
             } footer: {
-                Text("Size of the letters and labels drawn on the keys. The enlarged letter appears above the key you press; with it off the key only lights up.")
+                Text("If on, the letter gets larger when pressed. If you turn it off, the key lights up.")
             }
 
             Section {
@@ -508,8 +544,6 @@ private struct KeyboardSettingsView: View {
                     }
             } header: {
                 Text("Typing")
-            } footer: {
-                Text("Completions and auto-correction from offline dictionaries. Off in password fields.")
             }
 
             Section {
@@ -525,14 +559,12 @@ private struct KeyboardSettingsView: View {
                 Toggle("Key sounds", isOn: $settings.keyboardSounds)
             } header: {
                 Text("Feedback")
-            } footer: {
-                Text("Soft vibration and the native click on each key press.")
             }
 
             Section {
-                Toggle("Message field in the keyboard", isOn: $settings.keyboardCompose)
+                Toggle("Input field in the keyboard", isOn: $settings.keyboardCompose)
                 Toggle("Field button on the keyboard", isOn: $settings.keyboardComposeToggle)
-                Picker("Field size", selection: $settings.keyboardFieldSize) {
+                Picker("Input field size", selection: $settings.keyboardFieldSize) {
                     ForEach(KeyboardConfig.FieldSize.allCases, id: \.self) { size in
                         Text(size.title).tag(size)
                     }
@@ -541,7 +573,7 @@ private struct KeyboardSettingsView: View {
             } header: {
                 Text("Message field")
             } footer: {
-                Text("The field lets you type outside the messenger, so it cannot keep a draft. The button toggles that field from the keyboard.")
+                Text("The input field is there to prevent the original text from leaking to the messenger's server. For example, Telegram can save the text you write as a draft on its server.")
             }
         }
         .navigationTitle("Keyboard")
@@ -559,6 +591,7 @@ private struct KeyboardSettingsView: View {
 private let keyboardLanguageCatalog: [(code: String, title: String)] = [
     ("de", "Deutsch"),
     ("en", "English"),
+    ("es", "Español"),
     ("pt", "Português (Brasil)"),
     ("ru", "Русский"),
     ("fa", "فارسی"),
@@ -611,7 +644,7 @@ private struct KeyBackupDocument: FileDocument {
 }
 
 private struct KeyBackupView: View {
-    static let maxArchiveBytes = 8 * 1024 * 1024
+    static let maxArchiveBytes = KeyArchive.maxFileBytes
 
     @EnvironmentObject private var signal: SignalService
     @EnvironmentObject private var pgp: PGPService
@@ -637,14 +670,10 @@ private struct KeyBackupView: View {
         List {
             Section {
                 Toggle("Back up chats", isOn: $settings.backupChats)
-            } footer: {
-                Text(settings.backupChats
-                     ? "Your chats go into the backup file, encrypted with the same password."
-                     : "Your message history is not included.")
             }
 
             Section {
-                Text("The file holds your keys, encrypted with the password you choose here. Kryptos keeps no copy of it.")
+                Text("The file contains your keys and is encrypted. The encryption password is set here. Kryptos keeps no copy.")
             }
 
             Section {
@@ -848,18 +877,18 @@ private struct AboutView: View {
             }
 
             Section {
-                Text("Kryptos is a private-communication tool that works through any messenger. You write a message, Kryptos encrypts it on your device, and you send the result through WhatsApp, Telegram, SMS — anything. Only your contact's Kryptos can read it; the messenger only ever sees ciphertext.")
+                Text("This is a tool for confidential communication that works on top of any messenger. You write a message, Kryptos encrypts the message on your device, and you send the encrypted message through any communication channel, for example WhatsApp, Telegram, SMS, WeChat and so on. Only you and your contact can read the original message. The messenger only sees encrypted gibberish.")
             } footer: {
-                Text("Fully offline: no servers, no accounts, no analytics. Keys never leave the device.")
+                Text("Does not use the network. No servers or other network features. All app data is stored locally on the device.")
             }
 
             Section {
-                infoRow("checkmark.shield.fill", "Signal Protocol — official libsignal",
-                        "The very library the Signal app uses: post-quantum key agreement (PQXDH with Kyber) and the Triple Ratchet — a fresh key for every message.")
-                infoRow("envelope.fill", "OpenPGP — ObjectivePGP",
-                        "Classic asymmetric encryption with signatures, compatible with other PGP tools.")
-                infoRow("key.fill", "Password mode — Argon2id",
-                        "A shared passphrase: Argon2id key derivation, then AES-256-GCM from Apple CryptoKit.")
+                infoRow("checkmark.shield.fill", "Signal Protocol",
+                        "Uses the Signal library. A new key for every message (Triple Ratchet) and protection against future attacks using quantum computers (PQXDH and SPQR).")
+                infoRow("envelope.fill", "OpenPGP",
+                        "Classic encryption in the PGP format, compatible with other PGP tools.")
+                infoRow("key.fill", "about.passwordMode",
+                        "Classic symmetric encryption using Argon2id and AES-256-GCM. A shared passphrase.")
                 infoRow("photo.fill", "Steganography",
                         "Hides the already-encrypted message inside an ordinary photo or a run of everyday words.")
             } header: {
@@ -872,8 +901,6 @@ private struct AboutView: View {
                 }
             } header: {
                 Text("Source code")
-            } footer: {
-                Text("The source is public — read it or build the app yourself.")
             }
 
             Section {

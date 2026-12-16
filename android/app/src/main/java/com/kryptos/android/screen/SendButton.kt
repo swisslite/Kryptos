@@ -35,11 +35,14 @@ object SendButton {
         "excluir", "apagar", "ligar", "chamada", "anexar", "anexo", "figurinha",
         "microfone", "voz", "áudio", "gravar", "câmera", "galeria", "arquivo",
         "presente", "dinheiro", "fechar", "pesquisar", "buscar", "enquete",
+        "eliminar", "borrar", "llamar", "llamada", "adjuntar", "adjunto", "pegatina", "micrófono", "audio",
+        "grabar", "cámara", "galería", "archivo", "regalo", "dinero", "cerrar", "encuesta",
         "حذف", "تماس", "پیوست", "استیکر", "برچسب", "شکلک", "ایموجی", "میکروفون",
         "صوتی", "صدا", "ضبط", "دوربین", "عکس", "گالری", "فایل", "هدیه", "پول",
         "لغو", "بستن", "جستجو", "نظرسنجی",
         "pay", "transfer", "resend", "retry", "платёж", "платеж", "оплат", "повтор",
         "zahlung", "bezahl", "überweis", "erneut", "pagamento", "pagar", "pix", "reenviar",
+        "pago", "reintentar", "de nuevo",
         "novamente", "پرداخت", "انتقال", "مجدد", "دوباره", "付款", "支付", "重新", "重发", "重發", "重试", "重試",
     )
 

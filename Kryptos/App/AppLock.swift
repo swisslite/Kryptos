@@ -106,7 +106,7 @@ final class LockGate: ObservableObject {
                 LockGate.refreshAuthenticationAvailability()
                 if state.appLock, LockGate.lockUsable {
                     isLocked = true
-                    LockSession.close()
+                    if PrivacyConfig.appLockCodeOnly { LockSession.open() } else { LockSession.close() }
                     LockMarker.bump()
                 }
             }

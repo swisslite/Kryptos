@@ -20,6 +20,11 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
         var identities: [String: Data] = [:]
         // Optional so that snapshots written before this field existed still decode.
         var usedBaseKeys: Set<String>?
+        var peerKeys: [String: PeerKey]?
+        var shelves: [String: [ShelvedSession]]?
+        var senderKeys: [String: Data]?
+        var groups: [String: GroupRecord]?
+        var pendingJoins: [PendingJoin]?
     }
 
     private struct GenerationProbe: Codable { var generation: UInt64? }
@@ -31,6 +36,9 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
         var sessions: [String: Data] = [:]
         var identities: [String: Data] = [:]
         var usedBaseKeys: [String] = []
+        var peerKeys: [String: PeerKey] = [:]
+        var shelves: [String: [ShelvedSession]] = [:]
+        var groups = GroupArchive()
     }
 
     static func exportArchive(storageKey: String, cryptKey: SymmetricKey) -> Archive? {
@@ -40,7 +48,13 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
               let s = try? JSONDecoder().decode(Snapshot.self, from: dec) else { return nil }
         return Archive(preKeys: s.preKeys, signedPreKeys: s.signedPreKeys, kyberPreKeys: s.kyberPreKeys,
                        sessions: s.sessions, identities: s.identities,
-                       usedBaseKeys: Array(s.usedBaseKeys ?? []))
+                       usedBaseKeys: Array(s.usedBaseKeys ?? []),
+                       peerKeys: s.peerKeys ?? [:], shelves: s.shelves ?? [:],
+                       groups: GroupArchive(groups: (s.groups ?? [:]).values.sorted { $0.id < $1.id }.map {
+                           var record = $0
+                           record.chains = []
+                           return record
+                       }, joins: s.pendingJoins ?? []))
     }
 
     @discardableResult
@@ -53,6 +67,22 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
         s.sessions = archive.sessions
         s.identities = archive.identities
         s.usedBaseKeys = archive.usedBaseKeys.isEmpty ? nil : Set(archive.usedBaseKeys)
+        s.peerKeys = archive.peerKeys
+        s.shelves = archive.shelves
+        if !archive.groups.groups.isEmpty {
+            s.groups = Dictionary(archive.groups.groups.map {
+                var record = $0
+                record.chains = []
+                record.restored = true
+                return (record.id, record)
+            }, uniquingKeysWith: { first, _ in first })
+        }
+        s.pendingJoins = archive.groups.joins.isEmpty ? nil : archive.groups.joins
+        let now = Date()
+        for (name, key) in archive.peerKeys where key.isFresh(at: now) {
+            guard let record = s.sessions.removeValue(forKey: "\(name)|1") else { continue }
+            s.shelves?[name] = PeerSessions.shelved(record, onto: archive.shelves[name] ?? [], now: now)
+        }
         guard let json = try? JSONEncoder().encode(s),
               let box = try? AES.GCM.seal(json, using: cryptKey),
               let combined = box.combined else { return false }
@@ -124,7 +154,6 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
         for (k, v) in s.preKeys { if let id = UInt32(k), let r = try? PreKeyRecord(bytes: v) { try? super.storePreKey(r, id: id, context: ctx) } }
         for (k, v) in s.signedPreKeys { if let id = UInt32(k), let r = try? SignedPreKeyRecord(bytes: v) { try? super.storeSignedPreKey(r, id: id, context: ctx) } }
         for (k, v) in s.kyberPreKeys { if let id = UInt32(k), let r = try? KyberPreKeyRecord(bytes: v) { try? super.storeKyberPreKey(r, id: id, context: ctx) } }
-        for (k, v) in s.sessions { if let a = parseAddr(k), let r = try? SessionRecord(bytes: v) { try? super.storeSession(r, for: a, context: ctx) } }
         for (k, v) in s.identities { if let a = parseAddr(k), let ik = try? IdentityKey(bytes: v) { _ = try? super.saveIdentity(ik, for: a, context: ctx) } }
     }
 
@@ -164,31 +193,44 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
         try writeSnapshot()
     }
 
+    private static let writeAttempts = 3
+
     private func writeSnapshot() throws {
         guard !loadFailed else { throw PersistError.staleSnapshot }
-        let onDisk = SharedStore.read(storageKey)
-        if PersistentSignalStore.digest(of: onDisk) != diskDigest {
-            let diskGeneration: UInt64 = {
-                guard let onDisk,
-                      let box = try? AES.GCM.SealedBox(combined: onDisk),
-                      let dec = try? AES.GCM.open(box, using: cryptKey) else { return 0 }
-                return (try? JSONDecoder().decode(GenerationProbe.self, from: dec))?.generation ?? 0
-            }()
-            guard diskGeneration == expectedGeneration else {
-                hadStaleConflict = true
-                throw PersistError.staleSnapshot
+        for _ in 0 ..< PersistentSignalStore.writeAttempts {
+            let onDisk = SharedStore.read(storageKey)
+            if PersistentSignalStore.digest(of: onDisk) != diskDigest {
+                let diskGeneration: UInt64 = {
+                    guard let onDisk,
+                          let box = try? AES.GCM.SealedBox(combined: onDisk),
+                          let dec = try? AES.GCM.open(box, using: cryptKey) else { return 0 }
+                    return (try? JSONDecoder().decode(GenerationProbe.self, from: dec))?.generation ?? 0
+                }()
+                guard diskGeneration == expectedGeneration else {
+                    hadStaleConflict = true
+                    throw PersistError.staleSnapshot
+                }
+            }
+            let next = expectedGeneration &+ 1
+            snap.generation = next
+            guard let json = try? JSONEncoder().encode(snap),
+                  let box = try? AES.GCM.seal(json, using: cryptKey),
+                  let combined = box.combined else {
+                throw PersistError.writeFailed
+            }
+            switch SharedStore.replace(storageKey, with: combined, expecting: onDisk) {
+            case .done:
+                expectedGeneration = next
+                diskDigest = PersistentSignalStore.digest(of: combined)
+                return
+            case .conflict:
+                continue
+            case .failed:
+                throw PersistError.writeFailed
             }
         }
-        let next = expectedGeneration &+ 1
-        snap.generation = next
-        guard let json = try? JSONEncoder().encode(snap),
-              let box = try? AES.GCM.seal(json, using: cryptKey),
-              let combined = box.combined,
-              SharedStore.write(storageKey, combined) else {
-            throw PersistError.writeFailed
-        }
-        expectedGeneration = next
-        diskDigest = PersistentSignalStore.digest(of: combined)
+        hadStaleConflict = true
+        throw PersistError.staleSnapshot
     }
 
     override func storePreKey(_ record: PreKeyRecord, id: UInt32, context: StoreContext) throws {
@@ -211,16 +253,124 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
         snap.kyberPreKeys[String(id)] = record.serialize(); try persist()
     }
 
+    override func loadSession(for address: ProtocolAddress, context: StoreContext) throws -> SessionRecord? {
+        snap.sessions[addrKey(address)].flatMap { try? SessionRecord(bytes: $0) }
+    }
+
+    override func loadExistingSessions(for addresses: [ProtocolAddress], context: StoreContext) throws -> [SessionRecord] {
+        try addresses.map { address in
+            guard let record = try loadSession(for: address, context: context) else {
+                throw SignalError.sessionNotFound("\(address)")
+            }
+            return record
+        }
+    }
+
     override func storeSession(_ record: SessionRecord, for address: ProtocolAddress, context: StoreContext) throws {
-        try super.storeSession(record, for: address, context: context)
         snap.sessions[addrKey(address)] = record.serialize(); try persist()
     }
 
+    func removeSession(for address: ProtocolAddress) throws {
+        guard snap.sessions.removeValue(forKey: addrKey(address)) != nil else { return }
+        try persist()
+    }
+
+    func peerKey(_ name: String) -> PeerKey? { snap.peerKeys?[name] }
+
+    func storePeerKey(_ key: PeerKey, for name: String) throws {
+        snap.peerKeys = snap.peerKeys ?? [:]
+        snap.peerKeys?[name] = key
+        try persist()
+    }
+
+    func shelf(_ name: String) -> [ShelvedSession] { snap.shelves?[name] ?? [] }
+
+    func storeShelf(_ shelf: [ShelvedSession], for name: String) throws {
+        snap.shelves = snap.shelves ?? [:]
+        snap.shelves?[name] = shelf
+        try persist()
+    }
+
+    func dropExpired(now: Date) throws {
+        let keys = (snap.peerKeys ?? [:]).filter { $0.value.isFresh(at: now) }
+        let shelves = (snap.shelves ?? [:])
+            .mapValues { PeerSessions.kept($0, now: now) }
+            .filter { !$0.value.isEmpty }
+        let shelfCount = { (all: [String: [ShelvedSession]]) in all.values.reduce(0) { $0 + $1.count } }
+        guard keys.count != snap.peerKeys?.count ?? 0
+            || shelfCount(shelves) != shelfCount(snap.shelves ?? [:]) else { return }
+        snap.peerKeys = keys
+        snap.shelves = shelves
+        try persist()
+    }
+
+    override func storeSenderKey(from sender: ProtocolAddress, distributionId: UUID, record: SenderKeyRecord,
+                                 context: StoreContext) throws {
+        snap.senderKeys = snap.senderKeys ?? [:]
+        snap.senderKeys?[senderKeyName(sender, distributionId)] = record.serialize()
+        try persist()
+    }
+
+    override func loadSenderKey(from sender: ProtocolAddress, distributionId: UUID,
+                                context: StoreContext) throws -> SenderKeyRecord? {
+        try snap.senderKeys?[senderKeyName(sender, distributionId)].map { try SenderKeyRecord(bytes: $0) }
+    }
+
+    func removeSenderKey(_ sender: ProtocolAddress, distributionId: UUID) throws {
+        guard snap.senderKeys?.removeValue(forKey: senderKeyName(sender, distributionId)) != nil else { return }
+        try persist()
+    }
+
+    func senderKeyBytes(_ sender: ProtocolAddress) -> Int {
+        let prefix = "\(addrKey(sender))|"
+        return (snap.senderKeys ?? [:]).reduce(0) { $0 + ($1.key.hasPrefix(prefix) ? $1.value.count : 0) }
+    }
+
+    func retainSenderKeys(_ keep: Set<UUID>) throws {
+        guard let keys = snap.senderKeys, !keys.isEmpty else { return }
+        let wanted = Set(keep.map { $0.uuidString.lowercased() })
+        let kept = keys.filter { key, _ in key.split(separator: "|").last.map { wanted.contains(String($0)) } ?? false }
+        guard kept.count != keys.count else { return }
+        snap.senderKeys = kept.isEmpty ? nil : kept
+        try persist()
+    }
+
+    private func senderKeyName(_ sender: ProtocolAddress, _ distributionId: UUID) -> String {
+        "\(addrKey(sender))|\(distributionId.uuidString.lowercased())"
+    }
+
+    func groupRecords() -> [GroupRecord] { (snap.groups ?? [:]).values.sorted { $0.id < $1.id } }
+
+    func groupRecord(_ id: String) -> GroupRecord? { snap.groups?[id] }
+
+    func storeGroupRecord(_ record: GroupRecord) throws {
+        snap.groups = snap.groups ?? [:]
+        snap.groups?[record.id] = record
+        try persist()
+    }
+
+    func removeGroupRecord(_ id: String) throws {
+        guard snap.groups?.removeValue(forKey: id) != nil else { return }
+        if snap.groups?.isEmpty == true { snap.groups = nil }
+        try persist()
+    }
+
+    func pendingJoins() -> [PendingJoin] { snap.pendingJoins ?? [] }
+
+    func storePendingJoins(_ joins: [PendingJoin]) throws {
+        snap.pendingJoins = joins.isEmpty ? nil : joins
+        try persist()
+    }
 
     override func saveIdentity(_ identity: IdentityKey, for address: ProtocolAddress, context: StoreContext) throws -> IdentityChange {
         let change = try super.saveIdentity(identity, for: address, context: context)
         snap.identities[addrKey(address)] = identity.serialize(); try persist()
         return change
+    }
+
+    override func isTrustedIdentity(_ identity: IdentityKey, for address: ProtocolAddress, direction: Direction, context: StoreContext) throws -> Bool {
+        if let stored = try self.identity(for: address, context: context) { return stored == identity }
+        return SignalFormat.hex(identity.serialize()) == address.name
     }
 
     override func loadSignedPreKey(id: UInt32, context: StoreContext) throws -> SignedPreKeyRecord {
@@ -280,6 +430,11 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
     func removeAllSessionsAndPeerIdentities() throws {
         snap.sessions = [:]
         snap.identities = [:]
+        snap.peerKeys = nil
+        snap.shelves = nil
+        snap.senderKeys = nil
+        snap.groups = nil
+        snap.pendingJoins = nil
         try persist()
     }
 
@@ -287,6 +442,8 @@ final class PersistentSignalStore: InMemorySignalProtocolStore {
         let prefix = name + "|"
         snap.sessions = snap.sessions.filter { !$0.key.hasPrefix(prefix) }
         snap.identities = snap.identities.filter { !$0.key.hasPrefix(prefix) }
+        snap.peerKeys?.removeValue(forKey: name)
+        snap.shelves?.removeValue(forKey: name)
         try persist()
     }
 }

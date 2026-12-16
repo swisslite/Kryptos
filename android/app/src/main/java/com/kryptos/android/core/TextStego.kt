@@ -4,7 +4,7 @@ import java.text.Normalizer
 import java.util.Locale
 
 enum class StegoLanguage {
-    ENGLISH, RUSSIAN, GERMAN, CHINESE, PERSIAN, PORTUGUESE;
+    ENGLISH, RUSSIAN, GERMAN, CHINESE, PERSIAN, PORTUGUESE, SPANISH;
 
     val words: List<String>
         get() = when (this) {
@@ -14,6 +14,7 @@ enum class StegoLanguage {
             CHINESE -> Wordlists.chinese
             PERSIAN -> Wordlists.persian
             PORTUGUESE -> Wordlists.portuguese
+            SPANISH -> Wordlists.spanish
         }
 
     val isHan: Boolean get() = this == CHINESE
@@ -38,6 +39,10 @@ enum class StegoLanguage {
 
     val stop: String get() = if (isHan) "\u3002" else "."
 
+    val questionOpen: String get() = if (this == SPANISH) "\u00BF" else ""
+
+    val bangOpen: String get() = if (this == SPANISH) "\u00A1" else ""
+
     internal val indexMap: Map<String, Int>
         get() = when (this) {
             ENGLISH -> Wordlists.englishIndex
@@ -46,6 +51,7 @@ enum class StegoLanguage {
             CHINESE -> Wordlists.chineseIndex
             PERSIAN -> Wordlists.persianIndex
             PORTUGUESE -> Wordlists.portugueseIndex
+            SPANISH -> Wordlists.spanishIndex
         }
 
     companion object {
@@ -56,6 +62,7 @@ enum class StegoLanguage {
                 "zh" -> CHINESE
                 "fa" -> PERSIAN
                 "pt" -> PORTUGUESE
+                "es" -> SPANISH
                 else -> ENGLISH
             }
     }
@@ -68,12 +75,14 @@ internal object Wordlists {
     val chinese: List<String> by lazy { load("chinese") }
     val persian: List<String> by lazy { load("persian") }
     val portuguese: List<String> by lazy { load("portuguese") }
+    val spanish: List<String> by lazy { load("spanish") }
     val englishIndex: Map<String, Int> by lazy { index(english) }
     val russianIndex: Map<String, Int> by lazy { index(russian) }
     val germanIndex: Map<String, Int> by lazy { index(german) }
     val chineseIndex: Map<String, Int> by lazy { index(chinese) }
     val persianIndex: Map<String, Int> by lazy { index(persian) }
     val portugueseIndex: Map<String, Int> by lazy { index(portuguese) }
+    val spanishIndex: Map<String, Int> by lazy { index(spanish) }
 
     private fun load(name: String): List<String> {
         val stream = Wordlists::class.java.classLoader!!.getResourceAsStream("wordlists/$name.txt")
@@ -92,6 +101,7 @@ object TextStego {
     private const val WORD_MASK = 0xFFF
     private const val RESYNC_STARTS = 3
     private const val WIDE_RESYNC_STARTS = 8
+    private const val EXTENDED_RESYNC_STARTS = 16
     private const val MAGIC = 0xC7
 
     const val MAX_PAYLOAD_BYTES = 0x7FFF
@@ -140,32 +150,33 @@ object TextStego {
         return prettify(indices.map { words[it] }, seed, language)
     }
 
-    fun decode(text: String): ByteArray? {
-        val tokens = tokenize(text)
-        if (tokens.isEmpty()) return null
-        for (language in StegoLanguage.entries) {
-            decode(tokens, language)?.let { return it }
-        }
-        return null
-    }
+    fun decode(text: String): ByteArray? = frames(text, extended = false, limit = 1).firstOrNull()
 
-    fun looksLikeStego(text: String): Boolean = decode(text) != null
+    internal fun frames(text: String, extended: Boolean, limit: Int): List<ByteArray> {
+        val found = ArrayList<ByteArray>()
+        if (limit <= 0) return found
+        val tokens = tokenize(text)
+        if (tokens.isEmpty()) return found
+        for (language in StegoLanguage.entries) {
+            val index = language.indexMap
+            val kept = tokens.filter { index.containsKey(it) }
+            val primary = if (language.needsWideResync) WIDE_RESYNC_STARTS else RESYNC_STARTS
+            val starts = if (extended) primary until EXTENDED_RESYNC_STARTS else 0 until primary
+            for (start in starts) {
+                if (start >= kept.size) break
+                val data = decodeFrom(kept, start, index) ?: continue
+                found.add(data)
+                if (found.size == limit) return found
+            }
+        }
+        return found
+    }
 
     fun mightBeStego(text: String, sample: Int = 6): Boolean {
         val tokens = tokenize(text.take(200))
         if (tokens.size < sample) return false
         val head = tokens.take(sample * 2)
         return StegoLanguage.entries.any { lang -> head.count { lang.indexMap.containsKey(it) } >= sample }
-    }
-
-    private fun decode(tokens: List<String>, language: StegoLanguage): ByteArray? {
-        val index = language.indexMap
-        val kept = tokens.filter { index.containsKey(it) }
-        val starts = minOf(if (language.needsWideResync) WIDE_RESYNC_STARTS else RESYNC_STARTS, kept.size)
-        for (start in 0 until starts) {
-            decodeFrom(kept, start, index)?.let { return it }
-        }
-        return null
     }
 
     private fun decodeFrom(kept: List<String>, start: Int, index: Map<String, Int>): ByteArray? {
@@ -242,13 +253,13 @@ object TextStego {
                 sb.append(word)
                 if (k < chunk.size - 1 && next() % 6 == 0) sb.append(language.comma)
             }
-            val mark = when (next() % 10) {
-                8 -> language.question
-                9 -> language.bang
-                else -> language.stop
+            val (open, mark) = when (next() % 10) {
+                8 -> language.questionOpen to language.question
+                9 -> language.bangOpen to language.bang
+                else -> "" to language.stop
             }
             val body = if (han) sb.toString() else sb.toString().replaceFirstChar { it.uppercase() }
-            sentences.add(body + mark)
+            sentences.add(open + body + mark)
             i += len
         }
         return sentences.joinToString(if (han) "" else " ")

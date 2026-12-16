@@ -6,12 +6,22 @@ import CipherCore
 
 @MainActor
 final class SignalService: ObservableObject {
-    @Published private(set) var profiles: [Profile] = []
+    @Published private(set) var profiles: [Profile] = [] {
+        didSet { if profiles != oldValue { RosterMarker.bump() } }
+    }
     @Published private(set) var currentID = UUID()
-    @Published private(set) var contacts: [Contact] = []
+    private var receiving = Set<String>()
+    @Published private(set) var contacts: [Contact] = [] {
+        didSet { if contacts != oldValue { RosterMarker.bump() } }
+    }
     @Published private(set) var messages: [String: [ChatMessage]] = [:]
+    @Published private(set) var groups: [GroupView] = [] {
+        didSet { if groups != oldValue { RosterMarker.bump() } }
+    }
+    @Published private(set) var pendingJoins: [PendingJoinView] = []
     @Published private(set) var autoDelete: [String: TimeInterval] = [:]
     @Published private(set) var pinned: Set<String> = []
+    @Published private(set) var verified: Set<String> = []
     @Published private(set) var myFingerprint = ""
     @Published private(set) var mySafetyNumber = ""
     @Published private(set) var isLoaded = false
@@ -19,8 +29,15 @@ final class SignalService: ObservableObject {
     @Published private(set) var hasBooted = false
 
     private var identity: IdentityKeyPair!
+    private var groupMe: GroupWire.Me?
+    private var maintainedDay = Int64.min
+    private var safetyCodes: [String: String] = [:]
     private var store: PersistentSignalStore!
     private var meta: Meta!
+    private var history: HistoryStore?
+    private var metaLockHeld = false
+    private var lastWrittenMessageIDs = Set<UUID>()
+    private var lastWrittenCacheKeys = Set<String>()
     private var cryptKey: SymmetricKey!
     private var metaStorageKey: String!
     private let storeLock = NSRecursiveLock()
@@ -181,6 +198,9 @@ final class SignalService: ObservableObject {
     }
 
     private func wipeStorage(for id: UUID) {
+        if id == currentID { closeHistory() }
+        HistoryStore.delete(id)
+        FileVault.deleteProfile(id)
         OwnCipherMarker.clear()
         for key in [StoreKey.identity(id), StoreKey.fileKey(id), StoreKey.meta(id), StoreKey.store(id)] {
             SharedStore.delete(key)
@@ -204,20 +224,34 @@ final class SignalService: ObservableObject {
         static func legacyFileKey(_ id: UUID) -> String { "signal.filekey.\(id.uuidString)" }
     }
 
+    private func closeHistory() {
+        history?.close()
+        history = nil
+    }
+
     private func resetLoadedState() {
+        closeHistory()
         isLoaded = false
         keyMaterialLost = false
         lastMetaFingerprint = nil
         lastMetaDigest = nil
+        lastWrittenMessageIDs = []
+        lastWrittenCacheKeys = []
         contacts = []
         messages = [:]
+        groups = []
+        pendingJoins = []
         autoDelete = [:]
         pinned = []
+        verified = []
         myFingerprint = ""
         mySafetyNumber = ""
+        safetyCodes = [:]
         store = nil
         meta = nil
         identity = nil
+        groupMe = nil
+        maintainedDay = .min
         cryptKey = nil
         metaStorageKey = nil
     }
@@ -231,6 +265,32 @@ final class SignalService: ObservableObject {
         let meta: Meta
         let metaStorageKey: String
         let metaDigest: Data?
+        let history: HistoryStore?
+        let messages: [String: [ChatMessage]]
+    }
+
+    private enum OpenedHistory {
+        case ready(HistoryStore?, [String: [ChatMessage]])
+        case unavailable
+    }
+
+    private func openHistory(_ id: UUID, key: SymmetricKey, legacy: [String: [ChatMessage]],
+                             storage: String?) -> OpenedHistory {
+        withMetaLock(StoreKey.meta(id)) {
+            let existed = HistoryStore.exists(id)
+            let opened: (HistoryStore, [String: [ChatMessage]])
+            do {
+                opened = try HistoryStore.open(profile: id, fileKey: key)
+            } catch {
+                if existed && storage != Meta.historyInMeta { return .unavailable }
+                return .ready(nil, HistoryLog.merge([:], legacy))
+            }
+            let (store, stored) = opened
+            let settled = store.log.settle(stored, legacy: legacy, storage: storage)
+            if settled.inDatabase { return .ready(store, settled.messages) }
+            store.close()
+            return .ready(nil, settled.messages)
+        }
     }
 
     private enum LoadResult {
@@ -305,48 +365,84 @@ final class SignalService: ObservableObject {
         }
         SignalPaths.purgeLegacyMirror(id)
 
+        if id == currentID { closeHistory() }
+        guard case .ready(let history, let messages) = openHistory(id, key: key, legacy: loadedMeta?.messages ?? [:],
+                                                                    storage: loadedMeta?.historyStorage) else {
+            return (.unavailable, nil)
+        }
+
         let regId = loadedMeta?.registrationId ?? UInt32.random(in: 1 ... 0x3FFF)
         let store = PersistentSignalStore(identity: identity, registrationId: regId,
                                           storageKey: StoreKey.store(id), cryptKey: key)
-        guard !store.loadFailed else { return (.unavailable, nil) }
+        guard !store.loadFailed else {
+            history?.close()
+            return (.unavailable, nil)
+        }
 
         let meta: Meta
         do {
             meta = try store.batch { () -> Meta in
                 var m = loadedMeta ?? provisionInitial(registrationId: regId, identity: identity, store: store)
                 maintainPreKeys(&m, identity: identity, store: store)
+                try GroupWire.maintain(store, me: GroupWire.Me(identity), now: GroupWire.nowMillis())
                 return m
             }
         } catch {
+            history?.close()
             return (.unavailable, nil)
         }
 
         let fingerprint = SignalFormat.hex(identity.identityKey.serialize())
         return (.ok, Loaded(key: key, identity: identity, fingerprint: fingerprint,
-                            safetyNumber: SignalFormat.safetyNumber(fromHex: fingerprint),
+                            safetyNumber: (try? SafetyCode.own(identity.identityKey)) ?? "",
                             store: store, meta: meta, metaStorageKey: StoreKey.meta(id),
-                            metaDigest: metaDigest))
+                            metaDigest: metaDigest, history: history, messages: messages))
     }
 
     private func adopt(_ id: UUID, _ loaded: Loaded) {
+        if history !== loaded.history { closeHistory() }
+        history = loaded.history
+        lastWrittenMessageIDs = loaded.history == nil ? Set(loaded.meta.messages.values.flatMap { $0.map(\.id) }) : []
+        lastWrittenCacheKeys = Set(loaded.meta.decryptCache?.keys.map { $0 } ?? [])
         cryptKey = loaded.key
         identity = loaded.identity
+        groupMe = try? GroupWire.Me(loaded.identity)
+        maintainedDay = GroupFormat.dayOf(GroupWire.nowMillis())
         store = loaded.store
         meta = loaded.meta
         metaStorageKey = loaded.metaStorageKey
         lastMetaDigest = loaded.metaDigest
         lastMetaFingerprint = nil
         currentID = id
+        safetyCodes = [:]
         myFingerprint = loaded.fingerprint
         mySafetyNumber = loaded.safetyNumber
         autoDelete = loaded.meta.autoDelete ?? [:]
         pinned = Set(loaded.meta.pinned ?? [])
+        verified = Set(loaded.meta.verified ?? [])
         contacts = loaded.meta.contacts
-        messages = loaded.meta.messages
+        messages = loaded.messages
+        publishGroups()
         keyMaterialLost = false
         isLoaded = true
-        withStoreLock { saveMeta() }
+        FileVault.adoptLocal(id)
+        if loaded.history?.complete == true { FileVault.keepOnly(id, SignalService.fileIDs(messages)) }
+        withStoreLock { _ = saveMeta() }
         purgeExpiredMessages()
+    }
+
+    private static func fileIDs(_ chats: [String: [ChatMessage]]) -> Set<String> {
+        Set(chats.values.lazy.joined().compactMap { $0.file?.id })
+    }
+
+    private func dropFiles(_ gone: [ChatMessage]) {
+        let ids = Set(gone.compactMap { $0.file?.id })
+        guard !ids.isEmpty else { return }
+        FileVault.delete(currentID, ids.subtracting(SignalService.fileIDs(messages)))
+    }
+
+    private static func texts(_ list: [ChatMessage]) -> [String] {
+        list.compactMap { $0.file == nil ? $0.text : nil }
     }
 
     @discardableResult
@@ -368,7 +464,7 @@ final class SignalService: ObservableObject {
     }
 
     func archivedProfiles(includeChats: Bool) -> [KeyArchive.ArchivedProfile]? {
-        if isLoaded { withStoreLock { saveMeta() } }
+        if isLoaded { withStoreLock { _ = saveMeta() } }
         var out: [KeyArchive.ArchivedProfile] = []
         for profile in profiles {
             guard case .found(let identityData) = SharedStore.readStrict(StoreKey.identity(profile.id)),
@@ -379,6 +475,17 @@ final class SignalService: ObservableObject {
                   let box = try? AES.GCM.SealedBox(combined: enc),
                   let dec = try? AES.GCM.open(box, using: key),
                   let m = try? JSONDecoder().decode(Meta.self, from: dec) else { return nil }
+            var chats: [String: [ChatMessage]] = [:]
+            if includeChats {
+                if isLoaded, profile.id == currentID {
+                    chats = messages
+                } else if m.historyStorage == Meta.historyInMeta {
+                    chats = HistoryLog.merge([:], m.messages)
+                } else {
+                    guard let stored = try? HistoryStore.read(profile: profile.id, fileKey: key) else { return nil }
+                    chats = HistoryLog.merge(stored, m.messages)
+                }
+            }
             let snap: PersistentSignalStore.Archive
             switch SharedStore.readStrict(StoreKey.store(profile.id)) {
             case .absent:
@@ -390,6 +497,7 @@ final class SignalService: ObservableObject {
                                                                      cryptKey: key) else { return nil }
                 snap = read
             }
+            guard let groupsJSON = try? snap.groups.json() else { return nil }
             out.append(KeyArchive.ArchivedProfile(
                 id: profile.id.uuidString,
                 name: profile.name,
@@ -413,6 +521,7 @@ final class SignalService: ObservableObject {
                 },
                 autoDelete: m.autoDelete ?? [:],
                 pinned: m.pinned,
+                verified: m.verified,
                 usedPreKeys: m.usedPreKeys,
                 seenIncoming: m.seenIncoming,
                 contacts: m.contacts.map {
@@ -424,33 +533,54 @@ final class SignalService: ObservableObject {
                 sessions: SignalService.b64(snap.sessions),
                 identities: SignalService.b64(snap.identities),
                 usedBaseKeys: snap.usedBaseKeys,
-                chats: includeChats ? SignalService.archivedChats(m) : nil))
+                peerKeys: snap.peerKeys.mapValues {
+                    KeyArchive.ArchivedPeerKey(bundle: $0.bundle.base64EncodedString(),
+                                               addedAt: Int64($0.addedAt.timeIntervalSince1970 * 1000))
+                },
+                shelves: snap.shelves.mapValues { shelf in
+                    shelf.map {
+                        KeyArchive.ArchivedSession(record: $0.record.base64EncodedString(),
+                                                   shelvedAt: Int64($0.shelvedAt.timeIntervalSince1970 * 1000))
+                    }
+                },
+                chats: includeChats
+                    ? SignalService.archivedChats(m.contacts.map(\.fingerprint)
+                        + snap.groups.groups.map { ChatID.group($0.id) }, chats)
+                    : nil,
+                groups: groupsJSON))
         }
         return out
     }
 
-    private static func archivedChats(_ meta: Meta) -> [String: [KeyArchive.ArchivedMessage]]? {
+    private static func archivedChats(_ keys: [String],
+                                      _ chats: [String: [ChatMessage]]) -> [String: [KeyArchive.ArchivedMessage]]? {
         let now = Date()
         var out: [String: [KeyArchive.ArchivedMessage]] = [:]
-        for contact in meta.contacts {
-            guard let list = meta.messages[contact.fingerprint] else { continue }
+        for key in keys {
+            guard let list = chats[key] else { continue }
             let kept = list.compactMap { message -> KeyArchive.ArchivedMessage? in
                 if let expiry = message.expiryDate, expiry <= now { return nil }
+                let file = message.file.map {
+                    KeyArchive.ArchivedFile(id: $0.id, key: $0.key, size: $0.size, name: $0.name, mime: $0.mime)
+                }
                 return KeyArchive.ArchivedMessage(id: message.id.uuidString,
-                                                  text: message.text,
+                                                  text: file?.name ?? message.text,
                                                   mine: message.mine,
                                                   date: Int64(message.date.timeIntervalSince1970 * 1000),
-                                                  expiresAfter: message.expiresAfter)
+                                                  expiresAfter: message.expiresAfter,
+                                                  file: file,
+                                                  sender: message.sender,
+                                                  event: message.event)
             }
-            if !kept.isEmpty { out[contact.fingerprint] = kept }
+            if !kept.isEmpty { out[key] = kept }
         }
         return out.isEmpty ? nil : out
     }
 
     static func restorableChats(_ chats: [String: [KeyArchive.ArchivedMessage]]?,
-                                contacts: [Contact]) -> [String: [ChatMessage]] {
+                                contacts: [Contact], groupChats: Set<String> = []) -> [String: [ChatMessage]] {
         guard let chats, !chats.isEmpty else { return [:] }
-        let known = Set(contacts.map(\.fingerprint))
+        let known = Set(contacts.map(\.fingerprint)).union(groupChats)
         let now = Date()
         var out: [String: [ChatMessage]] = [:]
         for (fingerprint, list) in chats where known.contains(fingerprint) {
@@ -458,9 +588,12 @@ final class SignalService: ObservableObject {
                 let date = Date(timeIntervalSince1970: Double(entry.date) / 1000)
                 let seconds = entry.expiresAfter.flatMap { $0 > 0 ? $0 : nil }
                 if let seconds, date.addingTimeInterval(seconds) <= now { return nil }
+                let file = entry.file.flatMap {
+                    FileRef(id: $0.id, key: $0.key, size: $0.size, name: $0.name, mime: $0.mime)
+                }
                 return ChatMessage(id: UUID(uuidString: entry.id) ?? UUID(),
-                                   text: entry.text, mine: entry.mine, date: date,
-                                   expiresAfter: seconds)
+                                   text: file == nil ? entry.text : "", mine: entry.mine, date: date,
+                                   expiresAfter: seconds, file: file, sender: entry.sender, event: entry.event)
             }
             if !restored.isEmpty { out[fingerprint] = restored }
         }
@@ -495,6 +628,28 @@ final class SignalService: ObservableObject {
         return (seen, marks ?? [])
     }
 
+    private static func storedBlobs(_ id: UUID) -> [(key: String, data: Data?)]? {
+        var blobs: [(key: String, data: Data?)] = []
+        for key in [StoreKey.fileKey(id), StoreKey.identity(id), StoreKey.meta(id), StoreKey.store(id)] {
+            switch SharedStore.readStrict(key) {
+            case .found(let data): blobs.append((key, data))
+            case .absent: blobs.append((key, nil))
+            case .unavailable: return nil
+            }
+        }
+        return blobs
+    }
+
+    private static func putBack(_ blobs: [(key: String, data: Data?)]) {
+        for blob in blobs {
+            if let data = blob.data {
+                SharedStore.write(blob.key, data)
+            } else {
+                SharedStore.delete(blob.key)
+            }
+        }
+    }
+
     private static func merged(_ archived: [String], _ onDevice: [String], cap: Int? = nil) -> [String] {
         var out = archived
         for mark in onDevice where !out.contains(mark) { out.append(mark) }
@@ -515,6 +670,14 @@ final class SignalService: ObservableObject {
                   let signedSig = Data(base64Encoded: entry.signedPreKeySig),
                   let kyberPub = Data(base64Encoded: entry.kyberPreKeyPub),
                   let kyberSig = Data(base64Encoded: entry.kyberPreKeySig) else { continue }
+            let restoredGroups: GroupArchive
+            if let json = entry.groups {
+                guard let parsed = try? GroupArchive(json: json) else { continue }
+                restoredGroups = parsed
+            } else {
+                restoredGroups = GroupArchive()
+            }
+            let groupChats = Set(restoredGroups.groups.map { ChatID.group($0.id) })
 
             var meta = Meta(registrationId: UInt32(truncatingIfNeeded: entry.registrationId),
                             signedPreKeyId: UInt32(truncatingIfNeeded: entry.signedPreKeyId),
@@ -522,7 +685,8 @@ final class SignalService: ObservableObject {
                             kyberPreKeyId: UInt32(truncatingIfNeeded: entry.kyberPreKeyId),
                             kyberPreKeyPub: kyberPub, kyberPreKeySig: kyberSig)
             meta.contacts = SignalService.restorableContacts(entry.contacts)
-            meta.messages = SignalService.restorableChats(entry.chats, contacts: meta.contacts)
+            meta.messages = SignalService.restorableChats(entry.chats, contacts: meta.contacts, groupChats: groupChats)
+            meta.historyStorage = Meta.historyInMeta
             meta.decryptCache = nil
             meta.prekeyCreatedAt = entry.prekeyCreatedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) }
             meta.retiredPreKeyGens = entry.retired.map {
@@ -535,8 +699,12 @@ final class SignalService: ObservableObject {
             meta.nextOneTimePreKeyId = UInt32(truncatingIfNeeded: entry.nextOneTimePreKeyId)
             meta.oneTimePreKeyIds = entry.oneTimePreKeyIds.map { UInt32(truncatingIfNeeded: $0) }
             meta.autoDelete = entry.autoDelete.isEmpty ? nil : entry.autoDelete
-            let keptPins = (entry.pinned ?? []).filter { fp in meta.contacts.contains { $0.fingerprint == fp } }
+            let keptPins = (entry.pinned ?? []).filter { fp in
+                groupChats.contains(fp) || meta.contacts.contains { $0.fingerprint == fp }
+            }
             meta.pinned = keptPins.isEmpty ? nil : keptPins
+            let keptVerified = (entry.verified ?? []).filter { fp in meta.contacts.contains { $0.fingerprint == fp } }
+            meta.verified = keptVerified.isEmpty ? nil : keptVerified
             meta.usedPreKeys = entry.usedPreKeys
             let onDevice = SignalService.replayStateOnDevice(id)
             let seen = SignalService.merged(entry.seenIncoming ?? [], onDevice.seen, cap: 512)
@@ -546,9 +714,7 @@ final class SignalService: ObservableObject {
             guard let json = try? JSONEncoder().encode(meta),
                   let box = try? AES.GCM.seal(json, using: key),
                   let combined = box.combined,
-                  SharedStore.write(StoreKey.fileKey(id), key.withUnsafeBytes { Data($0) }),
-                  SharedStore.write(StoreKey.identity(id), identityData),
-                  SharedStore.write(StoreKey.meta(id), combined) else { continue }
+                  let replaced = SignalService.storedBlobs(id) else { continue }
 
             let archive = PersistentSignalStore.Archive(
                 preKeys: SignalService.unb64(entry.preKeys),
@@ -556,8 +722,31 @@ final class SignalService: ObservableObject {
                 kyberPreKeys: SignalService.unb64(entry.kyberPreKeys),
                 sessions: SignalService.unb64(entry.sessions),
                 identities: SignalService.unb64(entry.identities),
-                usedBaseKeys: SignalService.merged(entry.usedBaseKeys ?? [], onDevice.marks))
-            PersistentSignalStore.writeArchive(archive, storageKey: StoreKey.store(id), cryptKey: key)
+                usedBaseKeys: SignalService.merged(entry.usedBaseKeys ?? [], onDevice.marks),
+                peerKeys: (entry.peerKeys ?? [:]).compactMapValues { key in
+                    Data(base64Encoded: key.bundle).map {
+                        PeerKey(bundle: $0, addedAt: Date(timeIntervalSince1970: Double(key.addedAt) / 1000), spent: true)
+                    }
+                },
+                shelves: (entry.shelves ?? [:]).mapValues { shelf in
+                    shelf.compactMap { session in
+                        Data(base64Encoded: session.record).map {
+                            ShelvedSession(record: $0, shelvedAt: Date(timeIntervalSince1970: Double(session.shelvedAt) / 1000))
+                        }
+                    }
+                },
+                groups: restoredGroups)
+            guard SharedStore.write(StoreKey.fileKey(id), key.withUnsafeBytes { Data($0) }),
+                  SharedStore.write(StoreKey.identity(id), identityData),
+                  SharedStore.write(StoreKey.meta(id), combined),
+                  PersistentSignalStore.writeArchive(archive, storageKey: StoreKey.store(id), cryptKey: key) else {
+                SignalService.putBack(replaced)
+                continue
+            }
+            if id == currentID { closeHistory() }
+            HistoryStore.delete(id)
+            FileVault.closeReaders()
+            FileVault.keepOnly(id, SignalService.fileIDs(meta.messages))
             restored.append(SignalService.relocalizedDefaultName(Profile(id: id, name: entry.name)))
         }
 
@@ -637,6 +826,7 @@ final class SignalService: ObservableObject {
             }
         }
         meta.retiredPreKeyGens = kept
+        try? store.dropExpired(now: Date())
     }
 
     private func rotateSignedAndKyber(_ meta: inout Meta, identity: IdentityKeyPair,
@@ -698,23 +888,122 @@ final class SignalService: ObservableObject {
         return (id, priv.publicKey.serialize())
     }
 
-    private func saveMeta() {
-        guard meta != nil, let cryptKey, let metaStorageKey else { return }
+    @discardableResult
+    private func saveMeta() -> Bool {
+        guard meta != nil, let metaStorageKey else { return false }
+        return withMetaLock(metaStorageKey) { commitMeta() }
+    }
+
+    private func withMetaLock<T>(_ name: String, _ body: () throws -> T) rethrows -> T {
+        if metaLockHeld { return try body() }
+        return try SharedLock.withLock(name) {
+            metaLockHeld = true
+            defer { metaLockHeld = false }
+            return try body()
+        }
+    }
+
+    private func absorbKeyboardChanges() -> Bool {
+        guard let cryptKey, let metaStorageKey, let enc = SharedStore.read(metaStorageKey) else { return false }
+        let fingerprint = Data(SHA256.hash(data: enc))
+        guard fingerprint != lastMetaFingerprint,
+              let box = try? AES.GCM.SealedBox(combined: enc),
+              let dec = try? AES.GCM.open(box, using: cryptKey),
+              let disk = try? JSONDecoder().decode(Meta.self, from: dec) else { return false }
+        lastMetaFingerprint = fingerprint
+        var added: [String: [ChatMessage]] = [:]
+        for (contact, list) in disk.messages {
+            let fresh = list.filter { !lastWrittenMessageIDs.contains($0.id) }
+            if !fresh.isEmpty { added[contact] = fresh }
+        }
+        if !added.isEmpty { messages = HistoryLog.merge(messages, added) }
+        if let cache = disk.decryptCache {
+            var mine = meta.decryptCache ?? [:]
+            for (key, entry) in cache where !lastWrittenCacheKeys.contains(key) && mine[key] == nil { mine[key] = entry }
+            if mine.count > 300 {
+                for (key, _) in mine.sorted(by: { $0.value.date < $1.value.date }).prefix(mine.count - 300) {
+                    mine.removeValue(forKey: key)
+                }
+            }
+            meta.decryptCache = mine.isEmpty ? nil : mine
+        }
+        if let marks = disk.seenIncoming {
+            var seen = meta.seenIncoming ?? []
+            let known = Set(seen)
+            for mark in marks where !known.contains(mark) { seen.append(mark) }
+            if seen.count > 512 { seen.removeFirst(seen.count - 512) }
+            meta.seenIncoming = seen.isEmpty ? nil : seen
+        }
+        return true
+    }
+
+    private static func earliestExpiry(_ chats: [String: [ChatMessage]]) -> Date? {
+        var soonest: Date?
+        for list in chats.values {
+            for message in list {
+                guard let due = message.expiryDate else { continue }
+                if soonest.map({ due < $0 }) ?? true { soonest = due }
+            }
+        }
+        return soonest
+    }
+
+    private func catchUpHistory() {
+        guard let history, let added = try? history.log.refresh(), !added.isEmpty else { return }
+        messages = HistoryLog.merge(messages, added)
+    }
+
+    private func commitMeta() -> Bool {
+        guard meta != nil, let cryptKey, let metaStorageKey else { return false }
+        let diskChanged = absorbKeyboardChanges()
+        catchUpHistory()
         meta.contacts = contacts
-        meta.messages = messages
-        guard let json = try? SignalService.metaEncoder.encode(meta) else { return }
+        let inDatabase: Bool
+        if let history, (try? history.log.sync(messages)) != nil {
+            inDatabase = true
+        } else {
+            inDatabase = false
+        }
+        meta.messages = inDatabase ? [:] : messages
+        meta.historyStorage = inDatabase ? Meta.historyInDatabase : Meta.historyInMeta
+        meta.historyGroup = inDatabase ? HistoryStore.sharedGroup : nil
+        meta.historyExpiry = inDatabase ? SignalService.earliestExpiry(messages) : nil
+        guard let json = try? SignalService.metaEncoder.encode(meta) else { return false }
         let plainDigest = Data(SHA256.hash(data: json))
-        guard plainDigest != lastMetaDigest else { return }
+        guard diskChanged || plainDigest != lastMetaDigest else { return true }
         guard let box = try? AES.GCM.seal(json, using: cryptKey),
-              let combined = box.combined else { return }
-        guard SharedStore.write(metaStorageKey, combined) else { return }
+              let combined = box.combined else { return false }
+        guard SharedStore.write(metaStorageKey, combined) else { return false }
         lastMetaDigest = plainDigest
         lastMetaFingerprint = Data(SHA256.hash(data: combined))
+        lastWrittenMessageIDs = Set(meta.messages.values.flatMap { $0.map(\.id) })
+        lastWrittenCacheKeys = Set(meta.decryptCache?.keys.map { $0 } ?? [])
+        return true
     }
 
     struct KeyShare {
         let payload: Data
         var text: String { KeyText.prefix + payload.base64EncodedString() }
+    }
+
+    func cachedSafetyCode(for fingerprint: String) -> String? {
+        safetyCodes["\(myFingerprint):\(fingerprint)"]
+    }
+
+    func safetyCode(for fingerprint: String) async -> String? {
+        let mine = myFingerprint
+        guard !mine.isEmpty else { return nil }
+        let key = "\(mine):\(fingerprint)"
+        if let code = safetyCodes[key] { return code }
+        let code = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let localBytes = SignalFormat.bytes(mine),
+                  let remoteBytes = SignalFormat.bytes(fingerprint),
+                  let local = try? IdentityKey(bytes: localBytes),
+                  let remote = try? IdentityKey(bytes: remoteBytes) else { return nil }
+            return try? SafetyCode.of(local: local, remote: remote)
+        }.value
+        if let code, myFingerprint == mine { safetyCodes[key] = code }
+        return code
     }
 
     func myKeyShare() -> KeyShare? {
@@ -730,49 +1019,12 @@ final class SignalService: ObservableObject {
                 kyberPreKeyId: meta.kyberPreKeyId, kyberPreKey: meta.kyberPreKeyPub, kyberPreKeySignature: meta.kyberPreKeySig,
                 oneTimePreKeyId: opk?.id, oneTimePreKey: opk?.pub
             )
-            return KeyShare(payload: SignalService.encodeBundle(payload))
+            return KeyShare(payload: payload.encoded)
         }
-    }
-
-    private static let bundleFormatByte: UInt8 = 0x01
-
-    private static func encodeBundle(_ p: BundlePayload) -> Data {
-        var w = BinaryWriter()
-        w.writeByte(bundleFormatByte)
-        w.writeUInt32(p.registrationId)
-        w.writeUInt32(p.deviceId)
-        w.writeUInt32(p.signedPreKeyId)
-        w.writeUInt32(p.kyberPreKeyId)
-        w.writeVar(p.identityKey)
-        w.writeVar(p.signedPreKey)
-        w.writeVar(p.signedPreKeySignature)
-        w.writeVar(p.kyberPreKey)
-        w.writeVar(p.kyberPreKeySignature)
-        if let id = p.oneTimePreKeyId, let otp = p.oneTimePreKey {
-            w.writeByte(1); w.writeUInt32(id); w.writeVar(otp)
-        } else {
-            w.writeByte(0)
-        }
-        return w.data
-    }
-
-    private static func decodeBundle(_ data: Data) throws -> BundlePayload {
-        var r = BinaryReader(data)
-        guard try r.readByte() == bundleFormatByte else { throw SignalServiceError.badKeyString }
-        let reg = try r.readUInt32(), dev = try r.readUInt32()
-        let spkId = try r.readUInt32(), kyId = try r.readUInt32()
-        let ik = try r.readVar(), spk = try r.readVar(), spkSig = try r.readVar()
-        let ky = try r.readVar(), kySig = try r.readVar()
-        var otpId: UInt32?; var otp: Data?
-        if try r.readByte() == 1 { otpId = try r.readUInt32(); otp = try r.readVar() }
-        return BundlePayload(registrationId: reg, deviceId: dev, identityKey: ik,
-                             signedPreKeyId: spkId, signedPreKey: spk, signedPreKeySignature: spkSig,
-                             kyberPreKeyId: kyId, kyberPreKey: ky, kyberPreKeySignature: kySig,
-                             oneTimePreKeyId: otpId, oneTimePreKey: otp)
     }
 
     private static func parseKeyPayload(_ blob: Data) -> BundlePayload? {
-        if blob.first == bundleFormatByte { return try? decodeBundle(blob) }
+        if blob.first == BundlePayload.formatByte { return try? BundlePayload(encoded: blob) }
         return try? JSONDecoder().decode(BundlePayload.self, from: blob)
     }
 
@@ -803,43 +1055,22 @@ final class SignalService: ObservableObject {
         let fp = SignalFormat.hex(peer.identityKey)
         guard fp != myFingerprint else { throw SignalServiceError.ownKey }
 
-        let ik = try IdentityKey(bytes: peer.identityKey)
-        let spk = try PublicKey(peer.signedPreKey)
-        let kyber = try KEMPublicKey(peer.kyberPreKey)
-        let oneTime: (id: UInt32, key: PublicKey, mark: String)?
-        if let otpId = peer.oneTimePreKeyId, let otp = peer.oneTimePreKey, let otpKey = try? PublicKey(otp) {
-            oneTime = (otpId, otpKey, PreKeyMark.of(identityKey: peer.identityKey, oneTimePreKey: otp))
-        } else {
-            oneTime = nil
-        }
-        let spent = oneTime != nil && (meta.usedPreKeys ?? []).contains(oneTime!.mark)
-
         let addr = try ProtocolAddress(name: fp, deviceId: 1)
         let myAddr = try ProtocolAddress(name: myFingerprint, deviceId: 1)
-        if !spent || !hasUsableSession(with: fp) {
-            let bundle: PreKeyBundle
-            if let oneTime, !spent {
-                meta.rememberUsedPreKey(oneTime.mark)
-                saveMeta()
-                bundle = try PreKeyBundle(
-                    registrationId: peer.registrationId, deviceId: peer.deviceId,
-                    prekeyId: oneTime.id, prekey: oneTime.key,
-                    signedPrekeyId: peer.signedPreKeyId, signedPrekey: spk, signedPrekeySignature: peer.signedPreKeySignature,
-                    identity: ik,
-                    kyberPrekeyId: peer.kyberPreKeyId, kyberPrekey: kyber, kyberPrekeySignature: peer.kyberPreKeySignature)
-            } else {
-                bundle = try PreKeyBundle(
-                    registrationId: peer.registrationId, deviceId: peer.deviceId,
-                    signedPrekeyId: peer.signedPreKeyId, signedPrekey: spk, signedPrekeySignature: peer.signedPreKeySignature,
-                    identity: ik,
-                    kyberPrekeyId: peer.kyberPreKeyId, kyberPrekey: kyber, kyberPrekeySignature: peer.kyberPreKeySignature)
-            }
-            try withStoreLock {
-                try withConflictRetry {
-                    try store.batch {
-                        try processPreKeyBundle(bundle, for: addr, ourAddress: myAddr, sessionStore: store, identityStore: store, context: ctx)
-                    }
-                }
+        try PeerSessions.verify(peer, peer: addr, me: myAddr, identity: identity)
+
+        var mark: String?
+        if let otp = peer.oneTimePreKey, peer.oneTimePreKeyId != nil, peer.oneTimeKey != nil {
+            mark = PreKeyMark.of(identityKey: peer.identityKey, oneTimePreKey: otp)
+        }
+        let spent = mark.map { (meta.usedPreKeys ?? []).contains($0) } ?? false
+        if let mark, !spent {
+            meta.rememberUsedPreKey(mark)
+            saveMeta()
+        }
+        try withStoreLock {
+            try withConflictRetry {
+                try store.batch { try PeerSessions.accept(peer.encoded, peer: addr, spent: spent, store: store) }
             }
         }
 
@@ -865,9 +1096,15 @@ final class SignalService: ObservableObject {
     @discardableResult
     func removeContact(_ contact: Contact) -> Bool {
         guard isLoaded else { return false }
+        return withCaughtUpHistory { forgetContact(contact) }
+    }
+
+    private func forgetContact(_ contact: Contact) -> Bool {
         let erased: Bool = withStoreLock {
             do {
-                try withConflictRetry { try store.removeSessionAndIdentity(forName: contact.fingerprint) }
+                try withConflictRetry {
+                    if !neededByGroups(contact.fingerprint) { try store.removeSessionAndIdentity(forName: contact.fingerprint) }
+                }
                 rebuildStore()
                 return true
             } catch {
@@ -876,7 +1113,7 @@ final class SignalService: ObservableObject {
             }
         }
         guard erased else { return false }
-        let dropped = (messages[contact.fingerprint] ?? []).map(\.text)
+        let dropped = messages[contact.fingerprint] ?? []
         contacts.removeAll { $0.fingerprint == contact.fingerprint }
         messages[contact.fingerprint] = nil
         meta.autoDelete?.removeValue(forKey: contact.fingerprint)
@@ -884,12 +1121,16 @@ final class SignalService: ObservableObject {
         meta.pinned?.removeAll { $0 == contact.fingerprint }
         if meta.pinned?.isEmpty == true { meta.pinned = nil }
         pinned = Set(meta.pinned ?? [])
+        meta.verified?.removeAll { $0 == contact.fingerprint }
+        if meta.verified?.isEmpty == true { meta.verified = nil }
+        verified = Set(meta.verified ?? [])
         meta.purgeDecryptCache(fingerprint: contact.fingerprint)
         saveMeta()
+        dropFiles(dropped)
         KeyboardSelection.forgetContact(contact.fingerprint, profileID: currentID)
         OwnCipherMarker.clear()
         DecryptPurgeMarker.bump()
-        Clipboard.clearIfHolds(dropped)
+        Clipboard.clearIfHolds(SignalService.texts(dropped))
         return true
     }
 
@@ -904,7 +1145,9 @@ final class SignalService: ObservableObject {
 
     func reloadCurrentFromDisk() {
         guard ensureLoaded() else { return }
+        refreshGroups()
         withStoreLock {
+            withMetaLock(metaStorageKey) { catchUpHistory() }
             guard let enc = SharedStore.read(metaStorageKey) else { return }
             let fingerprint = Data(SHA256.hash(data: enc))
             guard fingerprint != lastMetaFingerprint else { return }
@@ -913,11 +1156,26 @@ final class SignalService: ObservableObject {
                   let m = try? JSONDecoder().decode(Meta.self, from: dec) else { return }
             lastMetaFingerprint = fingerprint
             lastMetaDigest = Data(SHA256.hash(data: dec))
+            var inbox: [String: [ChatMessage]] = [:]
+            if history != nil {
+                for (contact, list) in m.messages {
+                    let fresh = list.filter { !lastWrittenMessageIDs.contains($0.id) }
+                    if !fresh.isEmpty { inbox[contact] = fresh }
+                }
+            }
             meta = m
             autoDelete = meta.autoDelete ?? [:]
             pinned = Set(m.pinned ?? [])
+            verified = Set(m.verified ?? [])
             contacts = m.contacts
-            messages = m.messages
+            if history != nil {
+                if !inbox.isEmpty { messages = HistoryLog.merge(messages, inbox) }
+            } else {
+                messages = m.messages
+            }
+            lastWrittenMessageIDs = Set(m.messages.values.flatMap { $0.map(\.id) })
+            lastWrittenCacheKeys = Set(m.decryptCache?.keys.map { $0 } ?? [])
+            if history != nil && !m.messages.isEmpty { saveMeta() }
         }
         purgeExpiredMessages()
     }
@@ -952,17 +1210,6 @@ final class SignalService: ObservableObject {
         }
     }
 
-    private func hasSession(with fingerprint: String) -> Bool {
-        guard let store, let addr = try? ProtocolAddress(name: fingerprint, deviceId: 1) else { return false }
-        return ((try? store.loadSession(for: addr, context: ctx)) ?? nil) != nil
-    }
-
-    private func hasUsableSession(with fingerprint: String) -> Bool {
-        guard let store, let addr = try? ProtocolAddress(name: fingerprint, deviceId: 1),
-              let record = (try? store.loadSession(for: addr, context: ctx)) ?? nil else { return false }
-        return record.hasCurrentState
-    }
-
     struct SentMessage: Sendable {
         let cipher: String
         let hidden: Bool
@@ -974,8 +1221,7 @@ final class SignalService: ObservableObject {
         let pad = PrivacyConfig.lengthPadding
         let sealed = try withStoreLock {
             try withConflictRetry {
-                guard hasSession(with: contact.fingerprint) else { throw SignalServiceError.sessionLost }
-                return try store.batch {
+                try store.batch {
                     try SignalWire.seal(text, toFingerprint: contact.fingerprint,
                                         myFingerprint: myFingerprint, store: store, pad: pad)
                 }
@@ -994,37 +1240,34 @@ final class SignalService: ObservableObject {
     }
 
     func decrypt(_ armored: String, from contact: Contact, refreshOnFailure: Bool = true,
-                 stego: Data?? = nil, wireStego: Data?? = nil) throws -> String {
+                 probe: SignalWire.Probe? = nil) throws -> String {
         guard ensureLoaded() else { throw SignalServiceError.storageUnavailable }
-        let hidden = stego ?? DecryptCacheKey.stegoPayload(armored)
-        let wire: Data?? = wireStego ?? (hidden == nil ? nil : .some(hidden))
-        if let hit = cachedDecrypt(armored, stego: .some(hidden)) {
+        let probe = probe ?? SignalWire.Probe(armored)
+        if let hit = cachedDecrypt(armored, stego: .some(probe.cacheStego)) {
             guard hit.contact.fingerprint == contact.fingerprint else {
                 throw SignalServiceError.decryptedForOtherContact(hit.contact.displayName)
             }
             return hit.text
         }
-        let cacheKey = DecryptCacheKey.key(for: armored, stego: hidden)
-        guard !meta.hasSeenIncoming(cacheKey) else { throw CipherError.decryptionFailed }
         do {
-            let text = try withStoreLock {
+            let result = try withStoreLock {
                 try withConflictRetry {
-                    try store.batch {
-                        try SignalWire.decrypt(armored, fromFingerprint: contact.fingerprint,
-                                               myFingerprint: myFingerprint, store: store, stego: wire)
+                    try SignalWire.decrypt(probe.candidates, fromFingerprint: contact.fingerprint,
+                                           myFingerprint: myFingerprint, store: store) {
+                        meta.hasSeenIncoming(DecryptCacheKey.key(payload: $0))
                     }
                 }
             }
-            append(ChatMessage(text: text, mine: false), to: contact.fingerprint) { [self] in
+            append(ChatMessage(text: result.text, mine: false), to: contact.fingerprint) { [self] in
                 meta.rememberDecrypt(armored: armored, fingerprint: contact.fingerprint,
-                                     text: text, stego: .some(hidden))
-                meta.rememberIncoming(cacheKey)
+                                     text: result.text, stego: .some(probe.cacheStego))
+                meta.rememberIncoming(DecryptCacheKey.key(payload: result.payload))
             }
-            return text
+            return result.text
         } catch {
             guard refreshOnFailure else { throw error }
             reloadCurrentFromDisk()
-            if let hit = cachedDecrypt(armored, stego: .some(hidden)) {
+            if let hit = cachedDecrypt(armored, stego: .some(probe.cacheStego)) {
                 guard hit.contact.fingerprint == contact.fingerprint else {
                     throw SignalServiceError.decryptedForOtherContact(hit.contact.displayName)
                 }
@@ -1034,24 +1277,21 @@ final class SignalService: ObservableObject {
         }
     }
 
-    func decryptFromAnyContact(_ armored: String, stego: Data?? = nil,
-                               wireStego: Data?? = nil) -> (contact: Contact, text: String)? {
+    func decryptFromAnyContact(_ armored: String, probe: SignalWire.Probe? = nil) -> (contact: Contact, text: String)? {
         guard ensureLoaded() else { return nil }
-        let hidden = stego ?? DecryptCacheKey.stegoPayload(armored)
-        if let hit = cachedDecrypt(armored, stego: .some(hidden)) { return hit }
-        let cacheKey = DecryptCacheKey.key(for: armored, stego: hidden)
-        guard !meta.hasSeenIncoming(cacheKey) else { return nil }
-        let wire: Data?? = wireStego ?? (hidden == nil ? nil : .some(hidden))
-        let candidates = contacts
-        let found: (contact: Contact, text: String)? = withStoreLock {
+        let probe = probe ?? SignalWire.Probe(armored)
+        if let hit = cachedDecrypt(armored, stego: .some(probe.cacheStego)) { return hit }
+        guard !probe.candidates.isEmpty else { return nil }
+        let people = contacts
+        let found: (contact: Contact, result: SignalWire.Decrypted)? = withStoreLock {
             reloadStoreFromDisk()
-            for contact in candidates {
+            for contact in people {
                 do {
-                    let text = try store.batch {
-                        try SignalWire.decrypt(armored, fromFingerprint: contact.fingerprint,
-                                               myFingerprint: myFingerprint, store: store, stego: wire)
+                    let result = try SignalWire.decrypt(probe.candidates, fromFingerprint: contact.fingerprint,
+                                                        myFingerprint: myFingerprint, store: store) {
+                        meta.hasSeenIncoming(DecryptCacheKey.key(payload: $0))
                     }
-                    return (contact, text)
+                    return (contact, result)
                 } catch {
                     if store.hadStaleConflict || store.needsReload { reloadStoreFromDisk() }
                 }
@@ -1059,16 +1299,20 @@ final class SignalService: ObservableObject {
             return nil
         }
         guard let found else { return nil }
-        append(ChatMessage(text: found.text, mine: false), to: found.contact.fingerprint) { [self] in
+        append(ChatMessage(text: found.result.text, mine: false), to: found.contact.fingerprint) { [self] in
             meta.rememberDecrypt(armored: armored, fingerprint: found.contact.fingerprint,
-                                 text: found.text, stego: .some(hidden))
-            meta.rememberIncoming(cacheKey)
+                                 text: found.result.text, stego: .some(probe.cacheStego))
+            meta.rememberIncoming(DecryptCacheKey.key(payload: found.result.payload))
         }
-        return found
+        return (found.contact, found.result.text)
     }
 
     func cachedDecrypt(_ armored: String, stego: Data?? = nil) -> (contact: Contact, text: String)? {
         guard isLoaded, let hit = meta?.cachedDecrypt(for: armored, stego: stego) else { return nil }
+        if ChatID.groupOf(hit.fingerprint) != nil {
+            return (Contact(fingerprint: hit.fingerprint,
+                            displayName: title(of: hit.fingerprint, sender: hit.sender, mine: hit.mine == true)), hit.text)
+        }
         let contact = contacts.first { $0.fingerprint == hit.fingerprint }
             ?? Contact(fingerprint: hit.fingerprint, displayName: String(hit.fingerprint.prefix(8)))
         return (contact, hit.text)
@@ -1077,7 +1321,7 @@ final class SignalService: ObservableObject {
     private func append(_ message: ChatMessage, to fingerprint: String,
                         remember: (() -> Void)? = nil) {
         // The keyboard writes the same history from its own process.
-        SharedLock.withLock(StoreKey.meta(currentID)) {
+        withMetaLock(StoreKey.meta(currentID)) {
             reloadCurrentFromDisk()
             remember?()
             var stamped = message
@@ -1087,14 +1331,233 @@ final class SignalService: ObservableObject {
         }
     }
 
+    struct OpenedFile: Identifiable, Sendable {
+        let profileID: UUID
+        let chat: String
+        let title: String
+        let message: ChatMessage
+        let file: FileRef
+
+        var id: UUID { message.id }
+    }
+
+    private func findFile(_ chat: String, _ id: String) -> ChatMessage? {
+        messages[chat]?.first { $0.file?.id == id }
+    }
+
+    private func addFile(_ file: FileRef, to chat: String, incoming: String? = nil, sender: String? = nil) throws -> ChatMessage {
+        try withMetaLock(StoreKey.meta(currentID)) {
+            catchUpHistory()
+            if let known = findFile(chat, file.id) { return known }
+            let seen = meta.seenIncoming
+            let message = ChatMessage(text: "", mine: incoming == nil,
+                                      expiresAfter: incoming == nil ? meta.expiry(for: chat) : nil, file: file, sender: sender)
+            if let incoming { meta.rememberIncoming(incoming) }
+            messages[chat, default: []].append(message)
+            guard commitMeta() else {
+                messages[chat]?.removeAll { $0.id == message.id }
+                if messages[chat]?.isEmpty == true { messages[chat] = nil }
+                meta.seenIncoming = seen
+                throw SignalServiceError.storageUnavailable
+            }
+            return message
+        }
+    }
+
+    private func fileTarget(_ profileID: UUID, _ chat: String) throws -> String {
+        guard ensureLoaded() else { throw SignalServiceError.storageUnavailable }
+        guard currentID == profileID else { throw FileError.unavailable }
+        if ChatID.groupOf(chat) != nil {
+            guard canWrite(chat) else { throw GroupError.notMember }
+        } else {
+            guard contacts.contains(where: { $0.fingerprint == chat }) else { throw FileError.unavailable }
+        }
+        return title(of: chat, mine: true)
+    }
+
+    private func sealFile(_ pointer: FilePointer, to chat: String, write: (Data) throws -> Void) throws {
+        guard let group = ChatID.groupOf(chat) else {
+            try withStoreLock {
+                try withConflictRetry {
+                    try store.batch {
+                        try write(SignalWire.sealFile(pointer, toFingerprint: chat, myFingerprint: myFingerprint, store: store))
+                    }
+                }
+            }
+            return
+        }
+        let me = try readyGroups()
+        try withStoreLock {
+            reloadStoreFromDisk()
+            maintainGroups()
+            let now = GroupWire.nowMillis()
+            try withConflictRetry {
+                try store.batch { try write(GroupWire.sealFile(store, me: me, id: group, pointer: pointer, now: now)) }
+            }
+        }
+    }
+
+    func sendFile(_ pointer: FilePointer, profileID: UUID, fingerprint chat: String,
+                  write: (Data) throws -> Void, commit: () throws -> Void) throws -> OpenedFile {
+        let title = try fileTarget(profileID, chat)
+        try sealFile(pointer, to: chat, write: write)
+        try commit()
+        let file = FileRef(pointer)
+        let message = try addFile(file, to: chat)
+        purgeExpiredMessages()
+        return OpenedFile(profileID: profileID, chat: chat, title: title, message: message, file: file)
+    }
+
+    func resendFile(_ file: FileRef, profileID: UUID, fingerprint chat: String, write: (Data) throws -> Void) throws {
+        _ = try fileTarget(profileID, chat)
+        try sealFile(file.pointer(), to: chat, write: write)
+    }
+
+    func openFile(_ header: Data) throws -> OpenedFile {
+        guard ensureLoaded() else { throw SignalServiceError.storageUnavailable }
+        reloadCurrentFromDisk()
+        for contact in contacts {
+            let fingerprint = contact.fingerprint
+            guard let match = try? SignalWire.matchFile(header, peerFingerprint: fingerprint,
+                                                        myFingerprint: myFingerprint, store: store) else { continue }
+            guard case .found(let found) = match.opened else { throw CipherError.unsupportedFormat }
+            if let known = findFile(fingerprint, SignalFormat.hex(found.id)), let file = known.file {
+                return OpenedFile(profileID: currentID, chat: fingerprint, title: contact.displayName, message: known, file: file)
+            }
+            let mark = DecryptCacheKey.key(payload: found.message)
+            if match.mine || meta.hasSeenIncoming(mark) { throw FileError.forgotten }
+            let id = SignalFormat.hex(found.id)
+            receiving.insert(id)
+            let message: ChatMessage
+            do {
+                message = try withStoreLock {
+                    try withConflictRetry {
+                        try SignalWire.openFile(found, fromFingerprint: fingerprint, myFingerprint: myFingerprint, store: store) {
+                            try addFile(FileRef($0), to: fingerprint, incoming: mark)
+                        }
+                    }
+                }
+            } catch {
+                receiving.remove(id)
+                throw error
+            }
+            guard let file = message.file else { throw FileError.unavailable }
+            purgeExpiredMessages()
+            return OpenedFile(profileID: currentID, chat: fingerprint, title: contact.displayName, message: message, file: file)
+        }
+        return try openGroupFile(header)
+    }
+
+    private func openGroupFile(_ header: Data) throws -> OpenedFile {
+        let me = try readyGroups()
+        let match: GroupWire.FileMatch = try withStoreLock {
+            reloadStoreFromDisk()
+            maintainGroups()
+            guard let match = try GroupWire.matchFile(store, header: header, now: GroupWire.nowMillis()) else {
+                throw FileError.notForUs
+            }
+            return match
+        }
+        let chat = ChatID.group(match.group)
+        let id = SignalFormat.hex(match.id)
+        if let known = findFile(chat, id), let file = known.file {
+            return OpenedFile(profileID: currentID, chat: chat, title: title(of: chat, sender: known.sender, mine: known.mine),
+                              message: known, file: file)
+        }
+        let mark = DecryptCacheKey.key(payload: match.message)
+        if match.sender == myFingerprint || meta.hasSeenIncoming(mark) { throw FileError.forgotten }
+        receiving.insert(id)
+        let message: ChatMessage
+        do {
+            message = try withStoreLock {
+                try withConflictRetry {
+                    try GroupWire.openFile(store, me: me, match: match) {
+                        try addFile(FileRef($0), to: chat, incoming: mark, sender: match.sender)
+                    }
+                }
+            }
+        } catch {
+            receiving.remove(id)
+            throw error
+        }
+        guard let file = message.file else { throw FileError.unavailable }
+        purgeExpiredMessages()
+        publishGroups()
+        return OpenedFile(profileID: currentID, chat: chat, title: title(of: chat, sender: match.sender), message: message,
+                          file: file)
+    }
+
+    func settleFile(_ opened: OpenedFile) {
+        guard receiving.remove(opened.file.id) != nil, isLoaded, currentID == opened.profileID else { return }
+        withCaughtUpHistory {
+            if startTimers({ message, _ in message.id == opened.message.id }) { saveMeta() }
+        }
+    }
+
+    private func startTimers(_ due: (ChatMessage, FileRef) -> Bool) -> Bool {
+        let now = Date()
+        var changed = false
+        for (fingerprint, list) in messages {
+            guard let seconds = meta.expiry(for: fingerprint) else { continue }
+            var updated = list
+            var touched = false
+            for index in updated.indices {
+                let message = updated[index]
+                guard !message.mine, message.expiresAfter == nil, let file = message.file, due(message, file) else { continue }
+                updated[index].expiresAfter = seconds + max(0, now.timeIntervalSince(message.date))
+                touched = true
+            }
+            if touched {
+                messages[fingerprint] = updated
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    func knowsFile(_ header: Data) -> Bool {
+        guard ensureLoaded() else { return false }
+        if contacts.contains(where: {
+            (try? SignalWire.matchFile(header, peerFingerprint: $0.fingerprint, myFingerprint: myFingerprint, store: store)) != nil
+        }) { return true }
+        return withStoreLock {
+            reloadStoreFromDisk()
+            return GroupWire.knowsFile(store, header: header, now: GroupWire.nowMillis())
+        }
+    }
+
+    func hasFile(_ id: String, profileID: UUID, fingerprint chat: String) -> Bool {
+        currentID == profileID && findFile(chat, id) != nil
+    }
+
     func autoDeleteInterval(for fingerprint: String) -> TimeInterval? {
         guard let s = autoDelete[fingerprint], s > 0 else { return nil }
         return s
     }
 
     func setPinned(_ value: Bool, for contact: Contact) {
+        setPinned(value, chat: contact.fingerprint)
+    }
+
+    func setPinned(_ value: Bool, chat: String) {
         guard isLoaded, meta != nil else { return }
         var list = meta.pinned ?? []
+        if value {
+            guard !list.contains(chat) else { return }
+            list.append(chat)
+        } else {
+            let before = list.count
+            list.removeAll { $0 == chat }
+            guard list.count != before else { return }
+        }
+        meta.pinned = list.isEmpty ? nil : list
+        pinned = Set(list)
+        saveMeta()
+    }
+
+    func setVerified(_ value: Bool, for contact: Contact) {
+        guard isLoaded, meta != nil, contacts.contains(where: { $0.fingerprint == contact.fingerprint }) else { return }
+        var list = meta.verified ?? []
         if value {
             guard !list.contains(contact.fingerprint) else { return }
             list.append(contact.fingerprint)
@@ -1103,15 +1566,19 @@ final class SignalService: ObservableObject {
             list.removeAll { $0 == contact.fingerprint }
             guard list.count != before else { return }
         }
-        meta.pinned = list.isEmpty ? nil : list
-        pinned = Set(list)
+        meta.verified = list.isEmpty ? nil : list
+        verified = Set(list)
         saveMeta()
     }
 
     func setAutoDelete(_ seconds: TimeInterval?, for contact: Contact) {
+        setAutoDelete(seconds, chat: contact.fingerprint)
+    }
+
+    func setAutoDelete(_ seconds: TimeInterval?, chat: String) {
         guard isLoaded else { return }
         var map = meta.autoDelete ?? [:]
-        if let seconds, seconds > 0 { map[contact.fingerprint] = seconds } else { map.removeValue(forKey: contact.fingerprint) }
+        if let seconds, seconds > 0 { map[chat] = seconds } else { map.removeValue(forKey: chat) }
         meta.autoDelete = map
         autoDelete = map
         purgeExpiredMessages()
@@ -1121,63 +1588,95 @@ final class SignalService: ObservableObject {
     @discardableResult
     func purgeExpiredMessages() -> Bool {
         guard isLoaded, meta != nil else { return false }
+        let profile = currentID
+        let stalled = startTimers { _, file in !receiving.contains(file.id) && !FileVault.has(profile, file.id) }
         let before = messages
         meta.messages = before
-        guard meta.purgeExpired() else { return false }
+        guard meta.purgeExpired() else {
+            if stalled { saveMeta() }
+            return stalled
+        }
         messages = meta.messages
         saveMeta()
         DecryptPurgeMarker.bump()
-        Clipboard.clearIfHolds(SignalService.vanished(from: before, to: messages))
+        let gone = SignalService.vanished(from: before, to: messages)
+        dropFiles(gone)
+        Clipboard.clearIfHolds(SignalService.texts(gone))
         return true
     }
 
     private static func vanished(from before: [String: [ChatMessage]],
-                                 to after: [String: [ChatMessage]]) -> [String] {
-        var gone: [String] = []
+                                 to after: [String: [ChatMessage]]) -> [ChatMessage] {
+        var gone: [ChatMessage] = []
         for (fingerprint, list) in before {
             let kept = Set((after[fingerprint] ?? []).map(\.id))
-            for message in list where !kept.contains(message.id) { gone.append(message.text) }
+            for message in list where !kept.contains(message.id) { gone.append(message) }
         }
         return gone
     }
 
+    private func withCaughtUpHistory<T>(_ body: () -> T) -> T {
+        withMetaLock(StoreKey.meta(currentID)) {
+            catchUpHistory()
+            return body()
+        }
+    }
+
     func deleteMessage(_ message: ChatMessage, from contact: Contact) {
-        guard isLoaded, var list = messages[contact.fingerprint] else { return }
-        let before = list.count
-        list.removeAll { $0.id == message.id }
-        guard list.count != before else { return }
-        messages[contact.fingerprint] = list.isEmpty ? nil : list
-        meta.purgeDecrypted(fingerprint: contact.fingerprint, text: message.text)
-        saveMeta()
-        DecryptPurgeMarker.bump()
-        Clipboard.clearIfHolds([message.text])
+        deleteMessage(message, chat: contact.fingerprint)
+    }
+
+    func deleteMessage(_ message: ChatMessage, chat: String) {
+        guard isLoaded else { return }
+        withCaughtUpHistory {
+            guard var list = messages[chat] else { return }
+            let before = list.count
+            list.removeAll { $0.id == message.id }
+            guard list.count != before else { return }
+            messages[chat] = list.isEmpty ? nil : list
+            if message.file == nil { meta.purgeDecrypted(fingerprint: chat, text: message.text) }
+            saveMeta()
+            dropFiles([message])
+            DecryptPurgeMarker.bump()
+            Clipboard.clearIfHolds(SignalService.texts([message]))
+        }
     }
 
     func clearChat(_ contact: Contact) {
+        clearChat(chat: contact.fingerprint)
+    }
+
+    func clearChat(chat: String) {
         guard isLoaded else { return }
-        let erased = (messages[contact.fingerprint] ?? []).map(\.text)
-        messages[contact.fingerprint] = nil
-        meta.purgeDecryptCache(fingerprint: contact.fingerprint)
-        saveMeta()
-        DecryptPurgeMarker.bump()
-        Clipboard.clearIfHolds(erased)
+        withCaughtUpHistory {
+            let erased = messages[chat] ?? []
+            messages[chat] = nil
+            meta.purgeDecryptCache(fingerprint: chat)
+            saveMeta()
+            dropFiles(erased)
+            DecryptPurgeMarker.bump()
+            Clipboard.clearIfHolds(SignalService.texts(erased))
+        }
     }
 
     func wipeAllChats() {
         guard isLoaded else { return }
-        let erased = messages.values.flatMap { $0 }.map(\.text)
-        messages = [:]
-        meta.purgeDecryptCache()
-        saveMeta()
-        OwnCipherMarker.clear()
-        DecryptPurgeMarker.bump()
-        Clipboard.clearIfHolds(erased)
+        withCaughtUpHistory {
+            let erased = messages.values.flatMap { $0 }
+            messages = [:]
+            meta.purgeDecryptCache()
+            saveMeta()
+            dropFiles(erased)
+            OwnCipherMarker.clear()
+            DecryptPurgeMarker.bump()
+            Clipboard.clearIfHolds(SignalService.texts(erased))
+        }
     }
 
     @discardableResult
     func wipeContactsAndChats() -> Bool {
         guard isLoaded else { return false }
-        return withStoreLock {
+        return withCaughtUpHistory { withStoreLock {
             do {
                 try withConflictRetry { try store.removeAllSessionsAndPeerIdentities() }
             } catch {
@@ -1185,22 +1684,499 @@ final class SignalService: ObservableObject {
                 return false
             }
             rebuildStore()
+            publishGroups()
             OwnCipherMarker.clear()
-            let dropped = messages.values.flatMap { $0 }.map(\.text)
+            let dropped = messages.values.flatMap { $0 }
             contacts = []
             messages = [:]
             meta.autoDelete = nil
             autoDelete = [:]
             meta.pinned = nil
             pinned = []
+            meta.verified = nil
+            verified = []
             meta.purgeDecryptCache()
             saveMeta()
+            dropFiles(dropped)
             KeyboardSelection.forgetContact(profileID: currentID)
             DecryptPurgeMarker.bump()
-            Clipboard.clearIfHolds(dropped)
+            Clipboard.clearIfHolds(SignalService.texts(dropped))
             return true
+        } }
+    }
+
+    enum Opened {
+        case text(chat: String, title: String, text: String, mine: Bool, sender: String?)
+        case event(chat: String, title: String)
+
+        var chat: String {
+            switch self {
+            case .text(let chat, _, _, _, _), .event(let chat, _): return chat
+            }
         }
     }
 
+    struct CreatedGroup {
+        let id: String
+        let invite: String
+    }
 
+    nonisolated static func isGroupInvite(_ text: String) -> Bool { GroupFormat.decodeInvite(text) != nil }
+
+    nonisolated static func groupInvite(scanned: Data) -> String? {
+        GroupFormat.decodeInviteQR(scanned).flatMap { try? GroupFormat.encodeInvite(code: $0.code, bundle: $0.bundle) }
+    }
+
+    nonisolated static func groupInviteQR(_ text: String) -> Data? { GroupFormat.inviteQR(text) }
+
+    private func memberName(_ group: GroupView?, _ fingerprint: String) -> String {
+        GroupWire.memberLabel(fingerprint, contacts: contacts, names: group?.names ?? [:])
+    }
+
+    func title(of chat: String, sender: String? = nil, mine: Bool = false) -> String {
+        guard let id = ChatID.groupOf(chat) else {
+            return contacts.first { $0.fingerprint == chat }?.displayName ?? String(chat.prefix(8))
+        }
+        let group = groups.first { $0.id == id }
+        let name = group?.name ?? ""
+        guard let sender, !mine else { return name }
+        return "\(memberName(group, sender)) \u{00B7} \(name)"
+    }
+
+    func canWrite(_ chat: String) -> Bool {
+        guard let id = ChatID.groupOf(chat) else { return contacts.contains { $0.fingerprint == chat } }
+        return groups.first { $0.id == id }.map { $0.active && $0.members.contains { $0.me } } ?? false
+    }
+
+    private func publishGroups() {
+        guard let store else {
+            if !groups.isEmpty { groups = [] }
+            if !pendingJoins.isEmpty { pendingJoins = [] }
+            return
+        }
+        let today = GroupFormat.dayOf(GroupWire.nowMillis())
+        let me = myFingerprint
+        let published: [GroupView] = store.groupRecords().compactMap { record in
+            guard let state = GroupWire.currentState(record) else { return nil }
+            let owner = GroupWire.fingerprintOf(state.owner)
+            let isOwner = owner == me
+            var names = record.names
+            names[me] = record.myName
+            return GroupView(
+                id: record.id, name: GroupFormat.cleanName(state.name), owner: owner, isOwner: isOwner,
+                status: record.status,
+                members: state.members.map { key in
+                    let fingerprint = GroupWire.fingerprintOf(key)
+                    return GroupMemberView(fingerprint: fingerprint, me: fingerprint == me, owner: fingerprint == owner)
+                },
+                names: names, requests: record.requests, removals: record.removals, departures: record.departures,
+                updatePending: isOwner && record.status == GroupRecord.active && GroupWire.pending(record),
+                canResend: isOwner && !record.updates.isEmpty,
+                keysAgeDays: today - state.startDay)
+        }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        if published != groups { groups = published }
+        let joins = store.pendingJoins().map { PendingJoinView(owner: $0.owner, code: $0.code, at: $0.at) }
+        if joins != pendingJoins { pendingJoins = joins }
+    }
+
+    private func refreshGroups() {
+        withStoreLock {
+            reloadStoreFromDisk()
+            publishGroups()
+        }
+    }
+
+    private func maintainGroups() {
+        guard let groupMe else { return }
+        let now = GroupWire.nowMillis()
+        let today = GroupFormat.dayOf(now)
+        guard today != maintainedDay else { return }
+        if (try? withConflictRetry({ try store.batch { try GroupWire.maintain(store, me: groupMe, now: now) } })) != nil {
+            maintainedDay = today
+        }
+        publishGroups()
+    }
+
+    private func neededByGroups(_ fingerprint: String, except: String? = nil) -> Bool {
+        guard let store else { return false }
+        if store.pendingJoins().contains(where: { $0.owner == fingerprint }) { return true }
+        return store.groupRecords().contains { record in
+            guard record.id != except, record.status != GroupRecord.left,
+                  let state = GroupWire.currentState(record) else { return false }
+            let owner = GroupWire.fingerprintOf(state.owner)
+            return owner == fingerprint || (owner == myFingerprint
+                && (state.members.contains { GroupWire.fingerprintOf($0) == fingerprint }
+                    || record.requests.contains { $0.fingerprint == fingerprint }))
+        }
+    }
+
+    private func peerFingerprints() -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        func add(_ fingerprint: String) {
+            if fingerprint != myFingerprint, seen.insert(fingerprint).inserted { out.append(fingerprint) }
+        }
+        contacts.forEach { add($0.fingerprint) }
+        for record in store.groupRecords() {
+            guard let state = GroupWire.currentState(record) else { continue }
+            let owner = GroupWire.fingerprintOf(state.owner)
+            if owner == myFingerprint {
+                state.members.forEach { add(GroupWire.fingerprintOf($0)) }
+                record.requests.forEach { add($0.fingerprint) }
+            } else {
+                add(owner)
+            }
+        }
+        store.pendingJoins().forEach { add($0.owner) }
+        return out
+    }
+
+    private func slotOwners() -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        func add(_ fingerprint: String) {
+            if fingerprint != myFingerprint, seen.insert(fingerprint).inserted { out.append(fingerprint) }
+        }
+        store.pendingJoins().forEach { add($0.owner) }
+        for record in store.groupRecords() where record.status != GroupRecord.left {
+            if let state = GroupWire.currentState(record) { add(GroupWire.fingerprintOf(state.owner)) }
+        }
+        return out
+    }
+
+    private func groupBundle() -> Data {
+        BundlePayload(registrationId: meta.registrationId, deviceId: 1,
+                      identityKey: identity.identityKey.serialize(),
+                      signedPreKeyId: meta.signedPreKeyId, signedPreKey: meta.signedPreKeyPub,
+                      signedPreKeySignature: meta.signedPreKeySig,
+                      kyberPreKeyId: meta.kyberPreKeyId, kyberPreKey: meta.kyberPreKeyPub,
+                      kyberPreKeySignature: meta.kyberPreKeySig,
+                      oneTimePreKeyId: nil, oneTimePreKey: nil).encoded
+    }
+
+    private func readyGroups() throws -> GroupWire.Me {
+        guard ensureLoaded(), let groupMe else { throw SignalServiceError.storageUnavailable }
+        return groupMe
+    }
+
+    private func changeGroups<T>(_ body: (GroupWire.Me) throws -> T) throws -> T {
+        let me = try readyGroups()
+        let result = try withStoreLock {
+            try withConflictRetry { try store.batch { try body(me) } }
+        }
+        publishGroups()
+        return result
+    }
+
+    private func addEvents(_ chat: String, _ events: [String]) {
+        guard !events.isEmpty else { return }
+        withMetaLock(StoreKey.meta(currentID)) {
+            reloadCurrentFromDisk()
+            let expiry = meta.expiry(for: chat)
+            messages[chat, default: []].append(contentsOf: events.map {
+                ChatMessage(text: "", mine: false, expiresAfter: expiry, event: $0)
+            })
+            if !purgeExpiredMessages() { saveMeta() }
+        }
+    }
+
+    func open(_ armored: String, probe: SignalWire.Probe? = nil) throws -> Opened {
+        guard ensureLoaded() else { throw SignalServiceError.storageUnavailable }
+        let probe = probe ?? SignalWire.Probe(armored)
+        if let hit = meta.cachedDecrypt(for: armored, stego: .some(probe.cacheStego)) {
+            let mine = hit.mine == true
+            return .text(chat: hit.fingerprint, title: title(of: hit.fingerprint, sender: hit.sender, mine: mine),
+                         text: hit.text, mine: mine, sender: hit.sender)
+        }
+        if let found = decryptFromAnyContact(armored, probe: probe) {
+            return .text(chat: found.contact.fingerprint, title: found.contact.displayName, text: found.text,
+                         mine: false, sender: nil)
+        }
+        return try openGroupMessage(armored, probe: probe)
+    }
+
+    func openGroupMessage(_ armored: String, probe: SignalWire.Probe? = nil) throws -> Opened {
+        let me = try readyGroups()
+        let probe = probe ?? SignalWire.Probe(armored)
+        guard !probe.candidates.isEmpty else { throw CipherError.notAKryptosMessage }
+        let opened: (outcome: GroupWire.Outcome, raw: Data) = try withStoreLock {
+            reloadStoreFromDisk()
+            maintainGroups()
+            let now = GroupWire.nowMillis()
+            let peers = peerFingerprints()
+            let owners = slotOwners()
+            let mine = myFingerprint
+            var secrets: [String: Data?] = [:]
+            let secret: (String) -> Data? = { [self] fingerprint in
+                if let known = secrets[fingerprint] { return known }
+                let value = try? SignalWire.pairSecret(store: store, myFingerprint: mine, peerFingerprint: fingerprint)
+                secrets[fingerprint] = value
+                return value
+            }
+            var failure: Error?
+            var unsupported = false
+            for raw in probe.candidates where !meta.hasSeenIncoming(DecryptCacheKey.key(payload: raw)) {
+                do {
+                    let outcome = try withConflictRetry {
+                        try GroupWire.open(raw, me: me, peers: peers, owners: owners, secret: secret, now: now,
+                                           store: store, reload: { [self] in
+                                               reloadStoreFromDisk()
+                                               return store
+                                           })
+                    }
+                    if let outcome { return (outcome, raw) }
+                } catch CipherError.unsupportedFormat {
+                    unsupported = true
+                } catch {
+                    if failure == nil { failure = error }
+                }
+            }
+            if let failure { throw failure }
+            throw unsupported ? CipherError.unsupportedFormat : CipherError.notAKryptosMessage
+        }
+        return applied(opened.outcome, armored: armored, raw: opened.raw, probe: probe)
+    }
+
+    private func applied(_ outcome: GroupWire.Outcome, armored: String, raw: Data, probe: SignalWire.Probe) -> Opened {
+        let chat = ChatID.group(outcome.group)
+        switch outcome {
+        case .text(_, let sender, _, let text, let change):
+            publishGroups()
+            if let change { addEvents(chat, GroupEvents.of(change)) }
+            append(ChatMessage(text: text, mine: false, sender: sender), to: chat) { [self] in
+                meta.rememberDecrypt(armored: armored, fingerprint: chat, text: text, stego: .some(probe.cacheStego),
+                                     sender: sender)
+                meta.rememberIncoming(DecryptCacheKey.key(payload: raw))
+            }
+            return .text(chat: chat, title: title(of: chat, sender: sender), text: text, mine: false, sender: sender)
+        case .epoch(let change):
+            addEvents(chat, GroupEvents.of(change))
+        case .left(_, let fingerprint, let fresh):
+            if fresh { addEvents(chat, [GroupEvents.left + fingerprint]) }
+        case .request:
+            break
+        }
+        publishGroups()
+        return .event(chat: chat, title: title(of: chat))
+    }
+
+    func createGroup(name: String, myName: String, invitees: [String]) throws -> CreatedGroup {
+        let now = GroupWire.nowMillis()
+        let created = try changeGroups { me in
+            let record = try GroupWire.create(store, me: me, name: name, myName: myName, now: now)
+            return CreatedGroup(id: record.id, invite: try GroupWire.invite(store, me: me, id: record.id, approved: invitees,
+                                                                            bundle: groupBundle(), now: now))
+        }
+        addEvents(ChatID.group(created.id), [GroupEvents.created])
+        return created
+    }
+
+    func groupInvite(_ id: String, invitees: [String]) throws -> String {
+        try changeGroups { me in
+            try GroupWire.invite(store, me: me, id: id, approved: invitees, bundle: groupBundle(),
+                                 now: GroupWire.nowMillis())
+        }
+    }
+
+    func joinGroup(_ text: String, ownerName: String, myName: String) throws -> String {
+        let me = try readyGroups()
+        guard let invite = GroupFormat.decodeInvite(text), let bundle = try? BundlePayload(encoded: invite.bundle) else {
+            throw SignalServiceError.badKeyString
+        }
+        let owner = SignalFormat.hex(bundle.identityKey)
+        guard owner != myFingerprint else { throw GroupError.ownInvite }
+        let ownerAddress = try ProtocolAddress(name: owner, deviceId: 1)
+        try PeerSessions.verify(bundle, peer: ownerAddress, me: me.address, identity: identity)
+        let now = GroupWire.nowMillis()
+        let raw = try changeGroups { me in
+            let usable = ((try? store.loadSession(for: ownerAddress, context: ctx)) ?? nil)?.hasCurrentState(now: Date()) == true
+            if !usable { try PeerSessions.accept(bundle.encoded, peer: ownerAddress, spent: false, store: store) }
+            return try GroupWire.join(store, me: me, invite: invite, owner: owner, myName: myName, now: now)
+        }
+        if !contacts.contains(where: { $0.fingerprint == owner }) {
+            let name = GroupFormat.cleanName(ownerName)
+            contacts.append(Contact(fingerprint: owner, displayName: name.isEmpty ? String(owner.prefix(8)) : name))
+            saveMeta()
+        }
+        return WireFormat.token(raw)
+    }
+
+    func cancelJoin(owner: String, code: String) throws {
+        try changeGroups { _ in try GroupWire.cancelJoin(store, owner: owner, code: code) }
+    }
+
+    func answerJoin(_ id: String, fingerprint: String, approved: Bool) throws {
+        let discard = !approved && !contacts.contains { $0.fingerprint == fingerprint }
+            && !neededByGroups(fingerprint, except: id)
+        try changeGroups { me in
+            try GroupWire.approve(store, me: me, id: id, fingerprint: fingerprint, approved: approved)
+            if discard { try store.removeSessionAndIdentity(forName: fingerprint) }
+        }
+    }
+
+    func setGroupRemoval(_ id: String, fingerprint: String, removed: Bool) throws {
+        try changeGroups { me in try GroupWire.markRemoval(store, me: me, id: id, fingerprint: fingerprint, removed: removed) }
+    }
+
+    func renameGroup(_ id: String, to name: String) throws {
+        try changeGroups { me in try GroupWire.plan(store, me: me, id: id, rename: name) }
+    }
+
+    func refreshGroupKeys(_ id: String) throws {
+        try changeGroups { me in try GroupWire.plan(store, me: me, id: id, rekey: true) }
+    }
+
+    func closeGroup(_ id: String) throws {
+        try changeGroups { me in try GroupWire.plan(store, me: me, id: id, closing: true) }
+    }
+
+    func sendGroupUpdate(_ id: String) throws -> [String] {
+        let me = try readyGroups()
+        let update: GroupWire.Update = try withStoreLock {
+            try withConflictRetry {
+                guard let record = store.groupRecord(id) else { throw GroupError.notMember }
+                let update = try GroupWire.update(store, me: me, id: id, now: GroupWire.nowMillis())
+                adopt(record.requests, update.change)
+                return update
+            }
+        }
+        publishGroups()
+        addEvents(ChatID.group(id), GroupEvents.of(update.change))
+        return update.tokens.map(WireFormat.token)
+    }
+
+    private func adopt(_ requests: [GroupRequest], _ change: GroupWire.Change) {
+        let added = GroupWire.adopted(requests, change, contacts: contacts)
+        guard !added.isEmpty else { return }
+        contacts.append(contentsOf: added)
+        saveMeta()
+    }
+
+    func groupUpdateTokens(_ id: String) -> [String] {
+        guard isLoaded else { return [] }
+        return withStoreLock {
+            reloadStoreFromDisk()
+            return store.groupRecord(id)?.updates ?? []
+        }
+    }
+
+    private func groupSealed(_ sealing: GroupWire.Sealing, pad: Bool) -> SignalWire.Sealed {
+        SignalWire.Sealed(ciphertext: sealing.body, type: WireFormat.groupType, deflate: false, pad: pad, secret: sealing.mask,
+                          prefix: sealing.prefix)
+    }
+
+    func leaveGroup(_ id: String) async throws -> String? {
+        let cover = ChatStego.resolvedCover()
+        let pad = PrivacyConfig.lengthPadding
+        let now = GroupWire.nowMillis()
+        let sealed = try changeGroups { me -> SignalWire.Sealed? in
+            let sealing = try GroupWire.leave(store, me: me, id: id, now: now)
+            try GroupWire.maintain(store, me: me, now: now)
+            return sealing.map { groupSealed($0, pad: pad) }
+        }
+        var armored: String?
+        if let sealed {
+            let language = cover.language
+            let mode = cover.mode
+            armored = try await Task.detached(priority: .userInitiated) { () -> String in
+                let produced = try SignalWire.cover(sealed, stego: language, mode: mode).text
+                OwnCipherMarker.mark(produced)
+                return produced
+            }.value
+        }
+        addEvents(ChatID.group(id), [GroupEvents.left + myFingerprint])
+        return armored
+    }
+
+    func deleteGroup(_ id: String) throws {
+        let chat = ChatID.group(id)
+        let others: [String] = withStoreLock {
+            reloadStoreFromDisk()
+            guard let record = store.groupRecord(id) else { return [] }
+            let members = GroupWire.currentState(record)?.members.map(GroupWire.fingerprintOf) ?? []
+            var unique: [String] = []
+            for fingerprint in members + record.requests.map(\.fingerprint) where !unique.contains(fingerprint) {
+                unique.append(fingerprint)
+            }
+            return unique
+        }
+        let now = GroupWire.nowMillis()
+        try changeGroups { me in
+            try GroupWire.forget(store, me: me, id: id)
+            try GroupWire.maintain(store, me: me, now: now)
+            for fingerprint in others where fingerprint != myFingerprint
+                && !contacts.contains(where: { $0.fingerprint == fingerprint }) && !neededByGroups(fingerprint) {
+                try store.removeSessionAndIdentity(forName: fingerprint)
+            }
+        }
+        withCaughtUpHistory {
+            let erased = messages[chat] ?? []
+            messages[chat] = nil
+            meta.autoDelete?.removeValue(forKey: chat)
+            autoDelete = meta.autoDelete ?? [:]
+            meta.pinned?.removeAll { $0 == chat }
+            if meta.pinned?.isEmpty == true { meta.pinned = nil }
+            pinned = Set(meta.pinned ?? [])
+            meta.purgeDecryptCache(fingerprint: chat)
+            saveMeta()
+            dropFiles(erased)
+            KeyboardSelection.forgetContact(chat, profileID: currentID)
+            OwnCipherMarker.clear()
+            DecryptPurgeMarker.bump()
+            Clipboard.clearIfHolds(SignalService.texts(erased))
+        }
+    }
+
+    func encryptGroup(_ text: String, id: String) async throws -> SentMessage {
+        let me = try readyGroups()
+        guard text.utf8.count <= SignalWire.maxMessageBytes else { throw CipherError.invalidInput }
+        let cover = ChatStego.resolvedCover()
+        let pad = PrivacyConfig.lengthPadding
+        let body = Deflate.body(text)
+        let language = cover.language
+        let mode = cover.mode
+        let sent: (value: (sealed: SignalWire.Sealed, cover: SignalWire.Cover?), update: GroupWire.Update?) = try withStoreLock {
+            reloadStoreFromDisk()
+            maintainGroups()
+            let now = GroupWire.nowMillis()
+            return try withConflictRetry {
+                let requests = store.groupRecord(id)?.requests ?? []
+                let result = try GroupWire.send(
+                    store, me: me, id: id, plain: body.bytes, deflate: body.deflated, now: now,
+                    reload: { [self] in
+                        reloadStoreFromDisk()
+                        return store
+                    },
+                    armor: { sealing -> (sealed: SignalWire.Sealed, cover: SignalWire.Cover?) in
+                        let sealed = groupSealed(sealing, pad: pad)
+                        return (sealed, sealing.prefix.isEmpty ? nil : try SignalWire.cover(sealed, stego: language, mode: mode))
+                    },
+                    fits: { $0.cover.map { $0.text.utf16.count <= GroupFormat.maxTokenChars } ?? true })
+                if let update = result.update { adopt(requests, update.change) }
+                return result
+            }
+        }
+        let chat = ChatID.group(id)
+        if let update = sent.update {
+            publishGroups()
+            addEvents(chat, GroupEvents.of(update.change))
+        }
+        let produced: SignalWire.Cover
+        if let ready = sent.value.cover {
+            OwnCipherMarker.mark(ready.text)
+            produced = ready
+        } else {
+            let sealed = sent.value.sealed
+            produced = try await Task.detached(priority: .userInitiated) { () -> SignalWire.Cover in
+                let cover = try SignalWire.cover(sealed, stego: language, mode: mode)
+                OwnCipherMarker.mark(cover.text)
+                return cover
+            }.value
+        }
+        TypingRollbackMarker.bump()
+        append(ChatMessage(text: text, mine: true), to: chat) { [self] in
+            meta.rememberDecrypt(armored: produced.text, fingerprint: chat, text: text, mine: true)
+        }
+        return SentMessage(cipher: produced.text, hidden: produced.hidden)
+    }
 }

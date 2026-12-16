@@ -1,7 +1,7 @@
-diff --git a/swift/Package.resolved b/swift/Package.resolved
+diff --git a/Package.resolved b/Package.resolved
 deleted file mode 100644
 index cceeb5d..0000000
---- a/swift/Package.resolved
+--- a/Package.resolved
 +++ /dev/null
 @@ -1,25 +0,0 @@
 -{
@@ -29,11 +29,11 @@ index cceeb5d..0000000
 -  },
 -  "version": 1
 -}
-diff --git a/swift/Package.swift b/swift/Package.swift
-index 298949f..c2a5639 100644
---- a/swift/Package.swift
-+++ b/swift/Package.swift
-@@ -20,9 +20,7 @@ let package = Package(
+diff --git a/Package.swift b/Package.swift
+index bc076d4..696f774 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -46,9 +46,7 @@ let package = Package(
              targets: ["LibSignalClient"]
          )
      ],
@@ -42,5 +42,5 @@ index 298949f..c2a5639 100644
 -    ],
 +    dependencies: [],
      targets: [
-         .systemLibrary(name: "SignalFfi"),
+         .systemLibrary(name: "SignalFfi", path: "swift/Sources/SignalFfi"),
          .target(

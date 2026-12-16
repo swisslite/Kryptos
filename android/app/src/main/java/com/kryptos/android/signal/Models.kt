@@ -1,11 +1,13 @@
 package com.kryptos.android.signal
 
+import com.kryptos.android.core.BinaryReader
+import com.kryptos.android.core.BinaryWriter
 import com.kryptos.android.core.CachePurge
+import com.kryptos.android.core.FileFormat
+import com.kryptos.android.core.FilePointer
 import com.kryptos.android.core.hexOf
 import com.kryptos.android.core.sha256Hex
-import com.kryptos.android.core.LetterStego
-import com.kryptos.android.core.SmartTextStego
-import com.kryptos.android.core.TextStego
+import com.kryptos.android.core.StegoChain
 import com.kryptos.android.core.WireFormat
 import com.kryptos.android.store.SecureStore
 import kotlinx.serialization.KSerializer
@@ -15,6 +17,7 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import org.signal.libsignal.protocol.ecc.ECPublicKey
 import java.util.Base64
 import java.util.UUID
 
@@ -35,8 +38,6 @@ data class Profile(var id: String = UUID.randomUUID().toString(), var name: Stri
 
 @Serializable
 data class Contact(val fingerprint: String, var displayName: String) {
-    val safetyNumber: String get() = SignalFormat.safetyNumber(fingerprint)
-
     override fun toString(): String = "Contact(fingerprint=${fingerprint.take(8)})"
 }
 
@@ -47,11 +48,78 @@ data class ChatMessage(
     val mine: Boolean,
     val date: Long = System.currentTimeMillis(),
     val expiresAfter: Double? = null,
+    val file: FileRef? = null,
+    val sender: String? = null,
+    val event: String? = null,
 ) {
     val expiryAt: Long?
         get() = expiresAfter?.takeIf { it > 0 }?.let { date + (it * 1000).toLong() }
 
     override fun toString(): String = "ChatMessage(id=$id, mine=$mine, date=$date)"
+}
+
+object GroupEvents {
+    const val CREATED = "created"
+    const val JOINED = "joined"
+    const val ADDED = "added:"
+    const val REMOVED = "removed:"
+    const val LEFT = "left:"
+    const val CLOSED = "closed"
+    const val REKEYED = "rekeyed"
+}
+
+object ChatId {
+    private const val GROUP = "g:"
+
+    fun group(id: String): String = GROUP + id
+
+    fun groupOf(chat: String?): String? = chat?.takeIf { it.startsWith(GROUP) }?.substring(GROUP.length)
+}
+
+data class GroupMemberView(val fingerprint: String, val me: Boolean, val owner: Boolean) {
+    override fun toString(): String = "GroupMemberView(fingerprint=${fingerprint.take(8)})"
+}
+
+data class GroupView(
+    val id: String,
+    val name: String,
+    val owner: String,
+    val isOwner: Boolean,
+    val status: Int,
+    val members: List<GroupMemberView>,
+    val names: Map<String, String>,
+    val requests: List<GroupRequest>,
+    val removals: List<String>,
+    val departures: List<String>,
+    val updatePending: Boolean,
+    val canResend: Boolean,
+    val keysAgeDays: Long,
+) {
+    val chat: String get() = ChatId.group(id)
+    val active: Boolean get() = status == GroupRecord.ACTIVE
+
+    override fun toString(): String = "GroupView(id=${id.take(8)}, status=$status, members=${members.size})"
+}
+
+data class PendingJoinView(val owner: String, val code: String, val at: Long) {
+    override fun toString(): String = "PendingJoinView(owner=${owner.take(8)})"
+}
+
+@Serializable
+data class FileRef(val id: String, val key: String, val size: Long, val name: String, val mime: String) {
+    fun pointer(): FilePointer? {
+        val idBytes = SignalFormat.bytes(id)?.takeIf { it.size == FileFormat.ID_SIZE && SignalFormat.hex(it) == id } ?: return null
+        val keyBytes = SignalFormat.bytes(key)?.takeIf { it.size == FileFormat.KEY_SIZE } ?: return null
+        if (size !in 0..FileFormat.MAX_SIZE) return null
+        return FilePointer(idBytes, keyBytes, size, name, mime)
+    }
+
+    override fun toString(): String = "FileRef(size=$size)"
+
+    companion object {
+        fun of(pointer: FilePointer): FileRef =
+            FileRef(SignalFormat.hex(pointer.id), SignalFormat.hex(pointer.key), pointer.size, pointer.name, pointer.mime)
+    }
 }
 
 object SignalFormat {
@@ -68,9 +136,6 @@ object SignalFormat {
         }
         return out
     }
-
-    fun safetyNumber(fingerprintHex: String): String =
-        fingerprintHex.take(24).chunked(4).joinToString(" ").uppercase()
 }
 
 data class BundlePayload(
@@ -85,7 +150,45 @@ data class BundlePayload(
     val kyberPreKeySignature: ByteArray,
     val oneTimePreKeyId: Long? = null,
     val oneTimePreKey: ByteArray? = null,
-)
+) {
+    fun oneTimeKey(): ECPublicKey? = oneTimePreKey?.let { runCatching { ECPublicKey(it) }.getOrNull() }
+
+    fun encode(): ByteArray {
+        val w = BinaryWriter()
+        w.writeByte(FORMAT)
+        w.writeUInt32(registrationId)
+        w.writeUInt32(deviceId)
+        w.writeUInt32(signedPreKeyId)
+        w.writeUInt32(kyberPreKeyId)
+        w.writeVar(identityKey)
+        w.writeVar(signedPreKey)
+        w.writeVar(signedPreKeySignature)
+        w.writeVar(kyberPreKey)
+        w.writeVar(kyberPreKeySignature)
+        if (oneTimePreKeyId != null && oneTimePreKey != null) {
+            w.writeByte(1); w.writeUInt32(oneTimePreKeyId); w.writeVar(oneTimePreKey)
+        } else {
+            w.writeByte(0)
+        }
+        return w.data
+    }
+
+    companion object {
+        private const val FORMAT: Int = 0x01
+
+        fun decode(data: ByteArray): BundlePayload {
+            val r = BinaryReader(data)
+            if (r.readByte() != FORMAT) throw BadKeyStringException()
+            val reg = r.readUInt32(); val dev = r.readUInt32()
+            val spkId = r.readUInt32(); val kyId = r.readUInt32()
+            val ik = r.readVar(); val spk = r.readVar(); val spkSig = r.readVar()
+            val ky = r.readVar(); val kySig = r.readVar()
+            var otpId: Long? = null; var otp: ByteArray? = null
+            if (r.readByte() == 1) { otpId = r.readUInt32(); otp = r.readVar() }
+            return BundlePayload(reg, dev, ik, spkId, spk, spkSig, kyId, ky, kySig, otpId, otp)
+        }
+    }
+}
 
 @Serializable
 data class RetiredPreKeyGen(val signedPreKeyId: Long, val kyberPreKeyId: Long, val retiredAt: Long)
@@ -97,6 +200,7 @@ data class CachedDecrypt(
     val date: Long = System.currentTimeMillis(),
     val mine: Boolean = false,
     val expiresAt: Long? = null,
+    val sender: String? = null,
 ) {
     fun expired(now: Long): Boolean = expiresAt != null && expiresAt <= now
 
@@ -133,9 +237,11 @@ object DecryptCacheKey {
     private fun tokenPayload(armored: String): ByteArray? =
         WireFormat.extractToken(armored)?.let { WireFormat.tokenBytes(it) }
 
+    fun of(payload: ByteArray): String = sha256Hex(payload)
+
     private fun stegoPayload(armored: String): ByteArray? {
         if (armored.length !in STEGO_CHARS) return null
-        return TextStego.decode(armored) ?: SmartTextStego.decode(armored) ?: LetterStego.decode(armored)
+        return StegoChain.first(armored)
     }
 }
 
@@ -177,7 +283,9 @@ object OwnCipherMarker {
 
     private fun stored(): String? = synchronized(this) {
         if (!loaded) {
-            hash = runCatching { SecureStore.read(STORE_KEY)?.toString(Charsets.UTF_8) }.getOrNull()
+            val read = runCatching { SecureStore.readStrict(STORE_KEY)?.toString(Charsets.UTF_8) }
+            if (read.isFailure) return@synchronized null
+            hash = read.getOrNull()
             loaded = true
         }
         hash
@@ -192,9 +300,6 @@ object PreKeyMark {
         return sha256Hex(digest.digest(identityKey) + oneTimePreKey).take(LENGTH)
     }
 }
-
-class DecryptedForOtherContactException(val displayName: String) :
-    Exception("This message is from another contact: $displayName.")
 
 @Serializable
 data class Meta(
@@ -215,10 +320,12 @@ data class Meta(
     var oneTimePreKeyIds: List<Long> = emptyList(),
     var autoDelete: Map<String, Double> = emptyMap(),
     var pinned: List<String> = emptyList(),
+    var verified: List<String> = emptyList(),
     var decryptCache: Map<String, CachedDecrypt> = emptyMap(),
     var usedPreKeys: List<String> = emptyList(),
     var seenIncoming: List<String> = emptyList(),
     var expiryStamped: Boolean = false,
+    var historyStorage: String? = null,
 ) {
     fun expiry(fingerprint: String): Double? = autoDelete[fingerprint]?.takeIf { it > 0 }
 
@@ -248,8 +355,9 @@ data class Meta(
         text: String,
         mine: Boolean = false,
         expiresAt: Long? = null,
+        sender: String? = null,
     ) {
-        val entry = CachedDecrypt(fingerprint, text, mine = mine, expiresAt = expiresAt)
+        val entry = CachedDecrypt(fingerprint, text, mine = mine, expiresAt = expiresAt, sender = sender)
         var cache = decryptCache + (DecryptCacheKey.of(armored) to entry)
         val cap = 300
         if (cache.size > cap) {
@@ -313,6 +421,8 @@ data class Meta(
 
     companion object {
         const val INCOMING_MARK_LENGTH = 32
+        const val HISTORY_IN_DATABASE = "database"
+        const val HISTORY_IN_META = "meta"
 
         fun incomingMark(cacheKey: String): String = cacheKey.take(INCOMING_MARK_LENGTH)
     }
@@ -320,6 +430,10 @@ data class Meta(
 
 @Serializable
 data class ProfilesIndex(var profiles: List<Profile>, var currentID: String)
+
+class FileNotForUsException : Exception("This file is not from any contact.")
+
+class FileForgottenException : Exception("The key of this file is no longer on this device.")
 
 class BadKeyStringException : Exception("This is not a valid Kryptos key.")
 

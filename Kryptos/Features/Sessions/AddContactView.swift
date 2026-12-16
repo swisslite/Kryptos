@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
-import AVFoundation
 
 struct AddContactView: View {
     @EnvironmentObject private var signal: SignalService
     @Environment(\.dismiss) private var dismiss
+    var onInvite: ((String, String) -> Void)?
 
     @State private var name = ""
     @State private var keyText = ""
@@ -25,7 +25,7 @@ struct AddContactView: View {
                             TextField("e.g. Alice", text: $name)
                                 .padding(12).background(FieldBackground())
 
-                            fieldLabel("THEIR KEY")
+                            fieldLabel("CONTACT'S KEY")
                             TextEditor(text: Binding(get: { keyText },
                                                      set: { keyText = $0; scanned = nil }))
                                 .font(.kMono()).frame(minHeight: 90).scrollContentBackground(.hidden)
@@ -58,15 +58,7 @@ struct AddContactView: View {
                             }
                             .buttonStyle(SecondaryButtonStyle(accent: true))
 
-                            if cameraDenied {
-                                Text("Camera access is off, so the QR scanner cannot open. Allow the camera in Settings, or paste the key as text.")
-                                    .font(.kBody()).foregroundStyle(KTheme.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Button(action: openAppSettings) {
-                                    Label("Open app settings", systemImage: "arrow.up.forward.app")
-                                }
-                                .buttonStyle(SecondaryButtonStyle(accent: true))
-                            }
+                            if cameraDenied { CameraDeniedNote() }
                         }
                         .glassCard()
 
@@ -92,19 +84,15 @@ struct AddContactView: View {
             }
             .navigationTitle("Add contact")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { dismiss() } } }
-            .fullScreenCover(isPresented: $showScanner) {
-                ZStack(alignment: .topTrailing) {
-                    QRScannerView { value in
-                        scanned = value
-                        keyText = ""
-                        errorText = nil
-                        showScanner = false
-                    }
-                    .ignoresSafeArea()
-                    Button { showScanner = false } label: {
-                        Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white).padding()
-                    }
+            .qrScanner(isPresented: $showScanner) { value in
+                if let onInvite, let invite = SignalService.groupInvite(scanned: value) {
+                    onInvite(invite, name)
+                    dismiss()
+                    return
                 }
+                scanned = value
+                keyText = ""
+                errorText = nil
             }
         }
     }
@@ -114,25 +102,10 @@ struct AddContactView: View {
     }
 
     private func requestScan() {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            cameraDenied = false
-            showScanner = true
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                Task { @MainActor in
-                    cameraDenied = !granted
-                    showScanner = granted
-                }
-            }
-        default:
-            cameraDenied = true
+        CameraAccess.request { granted in
+            cameraDenied = !granted
+            showScanner = granted
         }
-    }
-
-    private func openAppSettings() {
-        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        UIApplication.shared.open(url)
     }
 
     private func add() {
@@ -141,6 +114,11 @@ struct AddContactView: View {
         let display = name.trimmingCharacters(in: .whitespaces)
         let payload = scanned
         let text = keyText
+        if payload == nil, let onInvite, SignalService.isGroupInvite(text) {
+            onInvite(text, name)
+            dismiss()
+            return
+        }
         busy = true
         Task { @MainActor in
             await Task.yield()

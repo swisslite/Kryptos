@@ -8,6 +8,8 @@ struct ChatView: View {
     @EnvironmentObject private var signal: SignalService
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var lock: LockGate
+    @EnvironmentObject private var files: FileCenter
+    @ObservedObject private var jobs = FileJobs.shared
     @Environment(\.dismiss) private var dismiss
     let contact: Contact
 
@@ -25,36 +27,15 @@ struct ChatView: View {
     @State private var confirmClear = false
     @State private var confirmDeleteContact = false
     @State private var renaming = false
+    @State private var comparing = false
     @State private var renameText = ""
     @State private var purgeTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
-    @State private var atBottom = true
-
-    private static let bottomAnchor = "chat.bottom"
-
-    private static var listBottomPadding: CGFloat {
-        if #available(iOS 26.0, *) { return 0 }
-        return 16
+    private func delete(_ message: ChatMessage) -> Bool {
+        let before = msgs.count
+        signal.deleteMessage(message, from: contact)
+        return msgs.count < before
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        withAnimation { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
-    }
-
-    private func scrollDownButton(_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(KTheme.accent)
-                .frame(width: 40, height: 40)
-        }
-        .glassSurface(Circle(), interactive: true)
-        .padding(.trailing, 14)
-        .padding(.bottom, 10)
-        .opacity(atBottom ? 0 : 1)
-        .scaleEffect(atBottom ? 0.8 : 1)
-        .allowsHitTesting(!atBottom)
-        .animation(.easeOut(duration: 0.16), value: atBottom)
-        .accessibilityLabel("Scroll to the latest message")
-    }
 
     private var live: Contact { signal.contacts.first { $0.fingerprint == contact.fingerprint } ?? contact }
     private var msgs: [ChatMessage] { signal.messages[contact.fingerprint] ?? [] }
@@ -82,7 +63,7 @@ struct ChatView: View {
                         .font(.kHeadline())
                         .foregroundStyle(KTheme.textPrimary)
                         .lineLimit(1)
-                    Text(live.safetyNumber)
+                    ShortSafetyCode(fingerprint: live.fingerprint, verified: signal.verified.contains(live.fingerprint))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(KTheme.textSecondary)
                         .lineLimit(1)
@@ -92,6 +73,9 @@ struct ChatView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button { comparing = true } label: {
+                        Label("Compare keys", systemImage: "checkmark.shield")
+                    }
                     Menu {
                         ForEach(AutoDeletePreset.allCases) { preset in
                             Button { signal.setAutoDelete(preset.seconds, for: contact) } label: {
@@ -130,10 +114,14 @@ struct ChatView: View {
                 }
             }
         }
+        .sheet(isPresented: $comparing) { CompareKeysView(contact: live).softScrollEdges() }
         .onAppear { signal.reloadCurrentFromDisk() }
         .onReceive(purgeTimer) { _ in signal.purgeExpiredMessages() }
         .onChange(of: lock.isLocked) { _, locked in
-            if locked { renaming = false }
+            if locked {
+                renaming = false
+                comparing = false
+            }
         }
         .onChange(of: signal.contacts) { _, list in
             if signal.isLoaded, !list.contains(where: { $0.fingerprint == contact.fingerprint }) { dismiss() }
@@ -141,41 +129,14 @@ struct ChatView: View {
     }
 
     private var messageList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    hint
-                    if currentPreset != .off { autoDeleteHint }
-                    ForEach(msgs) { bubble($0).id($0.id) }
-                    bottomMarker.id(Self.bottomAnchor)
-                }
-                .padding([.horizontal, .top], 16)
-                .padding(.bottom, Self.listBottomPadding)
-            }
-            .modifier(BottomFollowing(atBottom: $atBottom) {
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            })
-            .onChange(of: msgs.count) { _, _ in
-                scrollToBottom(proxy)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                scrollDownButton { scrollToBottom(proxy) }
-            }
-            .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
+        ChatTimeline(messages: msgs, delete: delete, onTap: { composerFocused = false }) {
+            if msgs.isEmpty { hint }
+            if currentPreset != .off { autoDeleteHint }
+        } row: { message, remove in
+            row(message, remove: remove)
         }
     }
 
-    @ViewBuilder
-    private var bottomMarker: some View {
-        let marker = Color.clear.frame(height: 1)
-        if #available(iOS 26.0, *) {
-            marker
-        } else {
-            marker
-                .onAppear { atBottom = true }
-                .onDisappear { atBottom = false }
-        }
-    }
 
     private var composer: some View {
         VStack(spacing: 0) {
@@ -184,7 +145,7 @@ struct ChatView: View {
                     .padding(.horizontal, 16).padding(.bottom, 6)
             }
             if let lastCipher {
-                sentBanner(lastCipher)
+                SentCipherBanner(text: lastCipher.text, hidden: lastCipher.hidden) { self.lastCipher = nil }
                     .task(id: lastCipher.id) {
                         do {
                             try await Task.sleep(for: .seconds(Self.bannerSeconds))
@@ -194,7 +155,10 @@ struct ChatView: View {
                         self.lastCipher = nil
                     }
             }
-            ChatInputBar(focused: $composerFocused, onPaste: decryptClipboard, onSend: encrypt)
+            ForEach(jobs.active.filter { $0.profileID == signal.currentID && $0.contact == contact.fingerprint }) { job in
+                FileJobCard(job: job).padding(.horizontal, 12).padding(.bottom, 4)
+            }
+            ChatInputBar(focused: $composerFocused, onPaste: decryptClipboard, onAttach: attach, onSend: encrypt)
         }
         .contentShape(Rectangle())
     }
@@ -209,53 +173,42 @@ struct ChatView: View {
         .background(Capsule().fill(.ultraThinMaterial))
     }
 
-    private func sentBanner(_ cipher: SentCipher) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: cipher.hidden ? "text.word.spacing" : "checkmark.circle.fill")
-                .foregroundStyle(Color(red: 0.2, green: 0.72, blue: 0.45))
-            Text(cipher.hidden
-                 ? "Hidden in text and copied. Send it to your contact."
-                 : "Encrypted and copied. Send it to your contact.")
-                .font(.kBody()).foregroundStyle(KTheme.textPrimary)
-            Spacer(minLength: 0)
-            ShareLink(item: cipher.text) { Image(systemName: "square.and.arrow.up").foregroundStyle(KTheme.accent) }
-            Button { lastCipher = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(KTheme.textSecondary) }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 11)
-        .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 2)
-    }
-
     private var hint: some View {
-        Text("Encrypt a message, send the result through any messenger, and paste their reply here to decrypt.")
+        Text("Your chat history with your contact will be stored here. You can also encrypt and decrypt a message here.")
             .font(.kMono()).foregroundStyle(KTheme.textSecondary)
             .multilineTextAlignment(.center).padding(.vertical, 8)
     }
 
-    private let incomingFill = Color(light: UIColor.white,
-                                     dark: UIColor(red: 0.16, green: 0.17, blue: 0.21, alpha: 1))
-
-    private func bubble(_ m: ChatMessage) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return HStack {
-            if m.mine { Spacer(minLength: 40) }
-            LinkedText(text: m.text, color: m.mine ? .white : KTheme.link)
-                .font(.kBody())
-                .foregroundStyle(m.mine ? .white : KTheme.textPrimary)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(shape.fill(m.mine ? AnyShapeStyle(KTheme.accentGradient) : AnyShapeStyle(incomingFill)))
-                .overlay { if !m.mine { shape.strokeBorder(KTheme.hairline, lineWidth: 1) } }
-                .shadow(color: .black.opacity(m.mine ? 0 : 0.06), radius: 3, y: 1)
-                .contentShape(shape)
-                .contentShape(.contextMenuPreview, shape)
-                .contextMenu {
-                    Button { Clipboard.copy(m.text) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                    Button(role: .destructive) { signal.deleteMessage(m, from: contact) } label: {
-                        Label("Delete message", systemImage: "trash")
-                    }
+    @ViewBuilder
+    private func row(_ m: ChatMessage, remove: @escaping (ChatMessage) -> Void) -> some View {
+        if let file = m.file {
+            HStack {
+                if m.mine { Spacer(minLength: 40) }
+                FileBubble(profileID: signal.currentID, file: file, mine: m.mine,
+                           fill: m.mine ? AnyShapeStyle(KTheme.accentGradient) : AnyShapeStyle(ChatBubble.incomingFill)) {
+                    composerFocused = false
+                    files.show(SignalService.OpenedFile(profileID: signal.currentID, chat: live.fingerprint, title: live.displayName,
+                                                        message: m, file: file))
+                } onDelete: {
+                    remove(m)
                 }
-            if !m.mine { Spacer(minLength: 40) }
+                if !m.mine { Spacer(minLength: 40) }
+            }
+        } else {
+            ChatBubble(text: m.text, mine: m.mine) { remove(m) }
+        }
+    }
+
+    private func attach(gallery: Bool) {
+        errorText = nil
+        composerFocused = false
+        let profileID = signal.currentID
+        Task {
+            let origins = gallery ? await FilePresenter.media() : await FilePresenter.documents()
+            guard !origins.isEmpty else { return }
+            let outcome = await files.exchange(origins, profileID: profileID, contact: contact.fingerprint, signal: signal)
+            errorText = outcome.error
+            await files.deliver(outcome.sealed)
         }
     }
 
@@ -282,97 +235,62 @@ struct ChatView: View {
             return
         }
         let changeCount = UIPasteboard.general.changeCount
-        let probe = await Task.detached(priority: .userInitiated) { () -> (cache: Data?, wire: Data?, encrypted: Bool) in
-            let cache = DecryptCacheKey.stegoPayload(clip)
-            let wire = cache ?? SignalWire.stegoPayload(clip)
-            return (cache, wire, wire != nil || WireFormat.isToken(clip))
-        }.value
+        let probe = await Task.detached(priority: .userInitiated) { SignalWire.Probe(clip) }.value
         do {
-            _ = try signal.decrypt(clip, from: contact, stego: .some(probe.cache),
-                                   wireStego: .some(probe.wire))
+            _ = try signal.decrypt(clip, from: contact, probe: probe)
             if PrivacyConfig.clipboardClearOnDecrypt { Clipboard.clearIfUnchanged(since: changeCount) }
         } catch {
-            errorText = ChatView.decryptFailureMessage(for: error, encrypted: probe.encrypted)
+            if case SignalServiceError.decryptedForOtherContact = error {
+                errorText = ChatView.decryptFailureMessage(for: error, encrypted: true)
+                return
+            }
+            guard let opened = try? signal.openGroupMessage(clip, probe: probe) else {
+                errorText = ChatView.decryptFailureMessage(for: error, encrypted: !probe.candidates.isEmpty)
+                return
+            }
+            if PrivacyConfig.clipboardClearOnDecrypt { Clipboard.clearIfUnchanged(since: changeCount) }
+            if case .text(_, let title, _, _, _) = opened {
+                errorText = SignalServiceError.decryptedForOtherContact(title).errorDescription
+            }
         }
     }
 
     static func decryptFailureMessage(for error: Error, encrypted: Bool) -> String {
         if !encrypted {
-            return String(localized: "The clipboard has no Kryptos message — copy the encrypted text first.")
+            return String(localized: """
+            The clipboard has no ciphertext. Copy the encrypted message. Also update Kryptos if it has not been \
+            updated, new and old versions are not compatible, all users must update to the latest version.
+            """)
         }
         switch error {
         case CipherError.unsupportedFormat:
             return String(localized: "This message was made by a newer version of Kryptos. Update the app to read it.")
         case SignalServiceError.sessionLost, SignalError.sessionNotFound:
-            return String(localized: "The secure session with this contact is gone. Send them your key again and add their key — that restores the conversation.")
+            return String(localized: "The secure session with this contact is gone. Exchange keys with the other person again.")
         case SignalServiceError.decryptedForOtherContact(let name):
             return String(localized: "This message is from another contact: \(name).")
         case SignalError.duplicatedMessage:
-            return String(localized: "This message was already decrypted once — for security it can't be opened again.")
+            return String(localized: "This message has already been decrypted.")
         case SignalError.invalidKeyIdentifier:
             return String(localized: """
-            This message was encrypted with a key that was already used or has expired. Share your key again \
-            and ask your contact to add you once more.
+            The message was encrypted with a key that has already been used or has expired. Exchange keys \
+            with your contact again.
             """)
         default:
             return String(localized: """
-            Could not decrypt. If every NEW message from this contact now fails, the session is out of \
-            sync: share your key from “My Key” with them, have them add you again and send a new message \
-            — that repairs the conversation.
+            Could not decrypt. If every message fails to decrypt, exchange keys with the contact again. Also update \
+            Kryptos if it has not been updated, new and old versions are not compatible, all users must update to \
+            the latest version.
             """)
         }
     }
 }
 
-private struct BottomFollowing: ViewModifier {
-    @Binding var atBottom: Bool
-    let scrollToBottom: () -> Void
-    @State private var following = true
-    @State private var scrolling = false
-    @State private var settled = false
 
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .onScrollGeometryChange(for: BottomEdge.self, of: BottomEdge.init) { _, new in
-                    atBottom = new.reached
-                    if new.overshot ? !scrolling : following && !new.reached { scrollToBottom() }
-                }
-                .onScrollPhaseChange { _, phase, context in
-                    scrolling = phase.isScrolling
-                    if phase == .interacting { following = false }
-                    if phase == .idle { following = BottomEdge(context.geometry).reached }
-                }
-        } else {
-            content.onAppear {
-                guard !settled else { return }
-                settled = true
-                scrollToBottom()
-            }
-        }
-    }
-}
-
-@available(iOS 18.0, *)
-private struct BottomEdge: Equatable {
-    let inset: CGFloat
-    let reached: Bool
-    let overshot: Bool
-
-    init(_ geometry: ScrollGeometry) {
-        inset = geometry.contentInsets.bottom
-        let end = geometry.visibleRect.maxY - inset
-        reached = end >= geometry.contentSize.height - 1
-        overshot = end > geometry.contentSize.height + 1
-            && geometry.contentOffset.y > -geometry.contentInsets.top + 1
-    }
-}
-
-private struct ChatInputBar: View {
+struct ChatInputBar: View {
     let focused: FocusState<Bool>.Binding
     let onPaste: () async -> Void
+    let onAttach: ((Bool) -> Void)?
     let onSend: (String) async -> Bool
 
     @EnvironmentObject private var lock: LockGate
@@ -397,7 +315,10 @@ private struct ChatInputBar: View {
             TextField("Message", text: $draft, axis: .vertical)
                 .focused(focused)
                 .lineLimit(1 ... 4)
-                .padding(.horizontal, 18).padding(.vertical, 14)
+                .padding(.leading, 18).padding(.trailing, onAttach == nil ? 18 : 46).padding(.vertical, 14)
+                .overlay(alignment: .bottomTrailing) {
+                    if let onAttach { FileAttachButton(action: onAttach) }
+                }
                 .glassSurface(Capsule())
 
             Button {
@@ -422,5 +343,61 @@ private struct ChatInputBar: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 4)
+    }
+}
+
+struct ChatBubble: View {
+    static let incomingFill = Color(light: UIColor.white,
+                                    dark: UIColor(red: 0.16, green: 0.17, blue: 0.21, alpha: 1))
+
+    let text: String
+    let mine: Bool
+    let onDelete: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return HStack {
+            if mine { Spacer(minLength: 40) }
+            LinkedText(text: text, color: mine ? .white : KTheme.link)
+                .font(.kBody())
+                .foregroundStyle(mine ? .white : KTheme.textPrimary)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(shape.fill(mine ? AnyShapeStyle(KTheme.accentGradient) : AnyShapeStyle(Self.incomingFill)))
+                .overlay { if !mine { shape.strokeBorder(KTheme.hairline, lineWidth: 1) } }
+                .shadow(color: .black.opacity(mine ? 0 : 0.06), radius: 3, y: 1)
+                .contentShape(shape)
+                .contentShape(.contextMenuPreview, shape)
+                .contextMenu {
+                    Button { Clipboard.copy(text) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    Button(role: .destructive, action: onDelete) {
+                        Label("Delete message", systemImage: "trash")
+                    }
+                }
+            if !mine { Spacer(minLength: 40) }
+        }
+    }
+}
+
+struct SentCipherBanner: View {
+    let text: String
+    let hidden: Bool
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: hidden ? "text.word.spacing" : "checkmark.circle.fill")
+                .foregroundStyle(Color(red: 0.2, green: 0.72, blue: 0.45))
+            Text(hidden
+                 ? "Hidden in text and copied. Send it to your contact."
+                 : "Encrypted and copied. Send it to your contact.")
+                .font(.kBody()).foregroundStyle(KTheme.textPrimary)
+            Spacer(minLength: 0)
+            ShareLink(item: text) { Image(systemName: "square.and.arrow.up").foregroundStyle(KTheme.accent) }
+            Button(action: onClose) { Image(systemName: "xmark.circle.fill").foregroundStyle(KTheme.textSecondary) }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 2)
     }
 }
